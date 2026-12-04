@@ -10,9 +10,9 @@ mod windows;
 
 #[cfg(windows)]
 mod desktop {
-    use std::{cell::RefCell, io, path::Path, rc::Rc};
+    use std::{cell::RefCell, io, path::Path, rc::Rc, time::Duration};
 
-    use slint::{ComponentHandle, StandardListViewItem, VecModel};
+    use slint::{ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel};
     use win_proxy_change::{App, Profile, Scope};
 
     use crate::windows::Windows;
@@ -24,10 +24,13 @@ mod desktop {
         let app = std::env::home_dir()
             .ok_or_else(|| io::Error::other("找不到用户主目录"))
             .and_then(|home| open_app(&home));
-        match app {
-            Ok(app) => bind(&ui, app),
-            Err(error) => report(&ui, Err(error), ""),
-        }
+        let _status_timer = match app {
+            Ok(app) => Some(bind(&ui, app)),
+            Err(error) => {
+                report(&ui, Err(error), "");
+                None
+            }
+        };
         ui.run()
     }
 
@@ -35,12 +38,21 @@ mod desktop {
         App::open(&home.join(".config").join("WinProxyChange"))
     }
 
-    fn bind(ui: &ProxyWindow, app: App) {
+    fn bind(ui: &ProxyWindow, app: App) -> Timer {
         ui.set_ready(true);
         refresh(ui, &app);
         load_form(ui, &app, if app.profiles().is_empty() { -1 } else { 0 });
 
         let app = Rc::new(RefCell::new(app));
+        let timer = Timer::default();
+        let weak = ui.as_weak();
+        let state = app.clone();
+        // Refresh only the header so polling cannot disrupt selection or unsaved edits.
+        timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh_current_status(&ui, &state.borrow());
+            }
+        });
 
         let weak = ui.as_weak();
         let state = app.clone();
@@ -143,6 +155,7 @@ mod desktop {
                 "已关闭手动代理并删除用户级 HTTP_PROXY 和 HTTPS_PROXY。",
             );
         });
+        timer
     }
 
     fn refresh(ui: &ProxyWindow, app: &App) {
@@ -152,9 +165,14 @@ mod desktop {
             })))
             .into(),
         );
-        ui.set_active_system(app.active_system().unwrap_or_default().into());
-        ui.set_active_environment(app.active_environment().unwrap_or_default().into());
+        refresh_current_status(ui, app);
         ui.set_needs_recovery(app.needs_recovery());
+    }
+
+    fn refresh_current_status(ui: &ProxyWindow, app: &App) {
+        let [system, environment] = app.current_status(&Windows);
+        ui.set_system_status(system.into());
+        ui.set_environment_status(environment.into());
     }
 
     fn load_form(ui: &ProxyWindow, app: &App, index: i32) {

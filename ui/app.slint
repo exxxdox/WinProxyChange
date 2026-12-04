@@ -34,8 +34,8 @@ export component ProxyWindow inherits Window {
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
-    in property <string> active-system;
-    in property <string> active-environment;
+    in property <string> system-status: "待读取";
+    in property <string> environment-status: "待读取";
     in property <bool> needs-recovery;
     in property <bool> ready;
     in property <string> message;
@@ -87,13 +87,12 @@ export component ProxyWindow inherits Window {
                         color: #ffffff;
                     }
                     Text {
-                        text: root.needs-recovery ? "设置更新未完成，请重置"
-                            : "系统代理 · " + (root.active-system == "" ? "尚未应用" : root.active-system);
+                        text: "系统代理 · " + root.system-status;
                         color: #c1e2df;
                         overflow: elide;
                     }
-                    if !root.needs-recovery : Text {
-                        text: "环境变量 · " + (root.active-environment == "" ? "尚未应用" : root.active-environment);
+                    Text {
+                        text: "环境变量 · " + root.environment-status;
                         color: #c1e2df;
                         overflow: elide;
                     }
@@ -265,7 +264,8 @@ export component ProxyWindow inherits Window {
 
         Text {
             min-height: 30px;
-            text: root.dirty && !root.message-error ? "编辑尚未保存"
+            text: root.needs-recovery && !root.message-error ? "设置更新未完成，请重置"
+                : root.dirty && !root.message-error ? "编辑尚未保存"
                 : root.message != "" ? root.message : "切换后，已打开的终端可能需要重启。";
             color: root.message-error ? #a32929 : #395561;
             wrap: word-wrap;

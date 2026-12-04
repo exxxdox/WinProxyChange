@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 const DIRECT: u32 = 1;
 const MANUAL_PROXY: u32 = 2;
+const AUTO_PROXY_FLAGS: u32 = 4 | 8; // PAC and WPAD
 const MAX_PROFILE_NAME_LENGTH: usize = 80;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -231,6 +232,52 @@ impl App {
 
     pub fn active_environment(&self) -> Option<&str> {
         self.state.active_environment.as_deref()
+    }
+
+    pub fn current_status(&self, backend: &impl Backend) -> [String; 2] {
+        // Read each store independently so one inaccessible setting cannot hide the other.
+        let system = backend.read(Scope::System).map_or_else(
+            |_| "读取失败".into(),
+            |live| {
+                let mut status = if live.flags & MANUAL_PROXY == 0 {
+                    "手动代理已关闭".into()
+                } else {
+                    self.matching_status("已开启，未匹配配置", |profile| {
+                        profile.endpoint().eq_ignore_ascii_case(&live.server)
+                            && profile.windows_bypass.eq_ignore_ascii_case(&live.bypass)
+                    })
+                };
+                if live.flags & AUTO_PROXY_FLAGS != 0 {
+                    status.push_str("，自动代理已启用");
+                }
+                status
+            },
+        );
+        let environment = backend.read(Scope::Environment).map_or_else(
+            |_| "读取失败".into(),
+            |live| match &live.env {
+                [None, None, None] => "未设置 HTTP(S)_PROXY".into(),
+                [None, None, Some(_)] => "未设置 HTTP(S)_PROXY，仅设置 NO_PROXY".into(),
+                [http, https, _] => {
+                    let fallback = match (http.is_some(), https.is_some()) {
+                        (true, false) => "仅设置 HTTP_PROXY，未匹配配置",
+                        (false, true) => "仅设置 HTTPS_PROXY，未匹配配置",
+                        _ => "已设置 HTTP(S)_PROXY，未匹配配置",
+                    };
+                    self.matching_status(fallback, |profile| profile.settings(0).env == live.env)
+                }
+            },
+        );
+        [system, environment]
+    }
+
+    fn matching_status(&self, fallback: &str, mut matches: impl FnMut(&Profile) -> bool) -> String {
+        let mut candidates = self.profiles().iter().filter(|profile| matches(profile));
+        match (candidates.next(), candidates.next()) {
+            (_, Some(_)) => "匹配多个已保存配置".into(),
+            (Some(profile), None) => profile.name.clone(),
+            (None, None) => fallback.into(),
+        }
     }
 
     pub fn needs_recovery(&self) -> bool {

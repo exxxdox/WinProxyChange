@@ -9,10 +9,14 @@ struct FakeWindows {
     failures: usize,
     ignore_writes: bool,
     only_scope: Option<Scope>,
+    unreadable: Option<Scope>,
 }
 
 impl Backend for FakeWindows {
     fn read(&self, scope: Scope) -> io::Result<Settings> {
+        if self.unreadable == Some(scope) {
+            return Err(io::Error::other("read unavailable"));
+        }
         assert!(self.only_scope.is_none_or(|expected| expected == scope));
         Ok(Settings {
             flags: if scope.includes_system() {
@@ -432,4 +436,58 @@ fn reset_failure_rolls_back_and_can_be_retried() {
     assert_eq!(app.active_system(), None);
     assert_eq!(app.active_environment(), None);
     assert_eq!(windows.current.env, [None, None, before.env[2].clone()]);
+}
+
+#[test]
+fn current_status_reflects_external_changes_even_after_an_application() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    assert_eq!(
+        app.current_status(&windows),
+        ["手动代理已关闭", "未设置 HTTP(S)_PROXY"]
+    );
+    app.apply(0, Scope::Both, &mut windows).unwrap();
+    assert_eq!(app.current_status(&windows), ["Local", "Local"]);
+
+    windows.current.bypass = "external.test".into();
+    windows.current.env[1] = None;
+    assert_eq!(
+        app.current_status(&windows),
+        ["已开启，未匹配配置", "仅设置 HTTP_PROXY，未匹配配置"]
+    );
+
+    windows.current.flags = 9;
+    windows.current.env[0] = None;
+    assert_eq!(
+        app.current_status(&windows),
+        [
+            "手动代理已关闭，自动代理已启用",
+            "未设置 HTTP(S)_PROXY，仅设置 NO_PROXY"
+        ]
+    );
+}
+
+#[test]
+fn current_status_keeps_the_readable_scope_when_the_other_fails() {
+    let dir = tempdir().unwrap();
+    let app = App::open(dir.path()).unwrap();
+    let windows = FakeWindows {
+        unreadable: Some(Scope::System),
+        current: Settings {
+            env: [
+                None,
+                Some(EnvValue::string("http://external.test:8080")),
+                None,
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        app.current_status(&windows),
+        ["读取失败", "仅设置 HTTPS_PROXY，未匹配配置"]
+    );
 }
