@@ -1,0 +1,54 @@
+name: Release Windows executable
+
+on:
+  push:
+    tags: ['v**']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.deleted == false
+    runs-on: windows-2025
+    env:
+      RUST_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag ancestry
+        id: main
+        shell: pwsh
+        run: |
+          # Tag events have no branch filter. Check the tagged commit against main.
+          $PSNativeCommandUseErrorActionPreference = $false
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          switch ($LASTEXITCODE) {
+            0 { 'eligible=true' >> $env:GITHUB_OUTPUT }
+            1 { Write-Host 'This tag is outside main history. Skipping release.' }
+            default { throw "Could not check main ancestry (git exit $LASTEXITCODE)." }
+          }
+          exit 0
+
+      - name: Build release executable
+        if: steps.main.outputs.eligible == 'true'
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" build --locked --release
+
+      - name: Publish GitHub Release
+        if: steps.main.outputs.eligible == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Put the attribution where users download the binary.
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          '[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)' |
+            Set-Content -LiteralPath $notes
+          gh release create $env:GITHUB_REF_NAME 'target/release/win-proxy-change.exe' --verify-tag --generate-notes --notes-file $notes

@@ -15,6 +15,10 @@ mise run build
 
 发布版可执行文件位于 `target/release/win-proxy-change.exe`。
 
+## 发布 Windows 版本
+
+将要发布的提交推送到 `main`，再为该提交推送一个以 `v` 开头的标签，例如 `v0.1.0`。GitHub Actions 会检查标签指向的提交是否在 `main` 历史中。构建成功后，对应的 GitHub Release 会提供 `win-proxy-change.exe` 下载。
+
 ## 使用
 
 1. 新建配置，填写名称、代理主机和端口并保存。主机支持域名、IPv4 和 IPv6，例如 `127.0.0.1` 或 `::1`。
