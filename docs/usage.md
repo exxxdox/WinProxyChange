@@ -25,6 +25,12 @@ mise run build
 
 配置和应用记录位于 `~/.config/win-proxy-change/state.json`，其中 `~` 是当前 Windows 用户的主目录。应用启动时读取配置，点击切换或重置才会修改系统设置。切换后，已打开的终端和部分应用可能需要重启。
 
+## 开源许可
+
+WinProxyChange 的自有源码采用 MIT 许可，详见 [LICENSE](../LICENSE)。Windows 界面使用 Slint，第三方组件适用各自的许可。
+
+按 [Slint Royalty-Free 2.0](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md) 分发 Windows 可执行文件时，请在公开下载页的醒目位置展示官方 **Made with Slint** 徽标。也可通过应用顶层菜单打开的「关于」对话框展示 `AboutSlint` 组件。如果应用没有「关于」页面或对话框，可在启动画面展示该组件。
+
 ## 其他代理覆盖点
 
 - **PAC 和自动检测（WPAD）**。Windows 可同时启用自动配置和手动代理。若需要让每套配置精确控制代理来源，可以在配置中增加独立的 PAC 和自动检测开关。当前切换保留已有自动配置设置。
