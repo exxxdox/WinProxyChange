@@ -2,7 +2,7 @@ use std::{io, mem::size_of, ptr, slice};
 
 use win_proxy_change::{Backend, EnvValue, Scope, Settings};
 use windows_sys::Win32::{
-    Foundation::GlobalFree,
+    Foundation::{ERROR_SUCCESS, GlobalFree, SetLastError},
     Networking::WinInet::{
         INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_PROXY_SETTINGS_CHANGED,
         INTERNET_OPTION_REFRESH, INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_FLAGS_UI,
@@ -26,6 +26,36 @@ const ENV_NAMES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
 
 pub struct Windows;
 
+impl Windows {
+    pub fn notify_environment() -> io::Result<()> {
+        let environment = wide("Environment");
+        // The message marshals this UTF-16 buffer only during the synchronous broadcast.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            if SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                environment.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                150,
+                ptr::null_mut(),
+            ) != 0
+            {
+                return Ok(());
+            }
+        }
+        // A failed broadcast does not always set a Windows error.
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_SUCCESS as i32) {
+            return Err(io::Error::other("Windows 环境变量通知未完成"));
+        }
+        Err(io::Error::other(format!(
+            "Windows 环境变量通知未完成。{error}"
+        )))
+    }
+}
+
 impl Backend for Windows {
     fn read(&self, scope: Scope) -> io::Result<Settings> {
         let mut settings = Settings::default();
@@ -34,18 +64,40 @@ impl Backend for Windows {
             (settings.flags, settings.server, settings.bypass) = read_wininet()?;
         }
         if scope.includes_environment() {
-            settings.env = read_env()?;
+            settings.env = read_env(true)?;
         }
         Ok(settings)
     }
 
-    fn write(&mut self, scope: Scope, before: &Settings, target: &Settings) -> io::Result<()> {
+    fn read_for_reset(&self, scope: Scope) -> io::Result<Settings> {
+        let mut settings = Settings::default();
+        // Reset only needs the fields it can change. Unreadable values that it
+        // promises to preserve cannot block recovery.
         if scope.includes_system() {
             ensure_user_scope()?;
-            write_wininet(before, target)?;
+            let mut flags = flags_query();
+            query_wininet(slice::from_mut(&mut flags))?;
+            settings.flags = unsafe { flags.Value.dwValue };
         }
         if scope.includes_environment() {
-            write_env(&before.env, &target.env)?;
+            settings.env = read_env(false)?;
+        }
+        Ok(settings)
+    }
+
+    fn write(
+        &mut self,
+        scope: Scope,
+        before: &Settings,
+        target: &Settings,
+        applied: &mut Settings,
+    ) -> io::Result<()> {
+        if scope.includes_system() {
+            ensure_user_scope()?;
+            write_wininet(before, target, applied)?;
+        }
+        if scope.includes_environment() {
+            write_env(&before.env, &target.env, &mut applied.env)?;
         }
         Ok(())
     }
@@ -78,10 +130,7 @@ fn option_list(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> INTERNET_PER_CONN_O
 
 fn read_wininet() -> io::Result<(u32, String, String)> {
     let mut options = [
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_FLAGS_UI,
-            ..Default::default()
-        },
+        flags_query(),
         INTERNET_PER_CONN_OPTIONW {
             dwOption: INTERNET_PER_CONN_PROXY_SERVER,
             ..Default::default()
@@ -91,7 +140,29 @@ fn read_wininet() -> io::Result<(u32, String, String)> {
             ..Default::default()
         },
     ];
-    let mut list = option_list(&mut options);
+    let result = query_wininet(&mut options);
+    // Each union arm is selected by its dwOption, and the zeroed string pointers are safe
+    // to inspect even when a query fails after filling only part of the options.
+    let (flags, server, bypass) = unsafe {
+        (
+            options[0].Value.dwValue,
+            take_wininet_string(options[1].Value.pszValue),
+            take_wininet_string(options[2].Value.pszValue),
+        )
+    };
+    result?;
+    Ok((flags, server?, bypass?))
+}
+
+fn flags_query() -> INTERNET_PER_CONN_OPTIONW {
+    INTERNET_PER_CONN_OPTIONW {
+        dwOption: INTERNET_PER_CONN_FLAGS_UI,
+        ..Default::default()
+    }
+}
+
+fn query_wininet(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> io::Result<()> {
+    let mut list = option_list(options);
     let mut length = list.dwSize;
     // The options and list remain live for the call. WinINet owns the output allocations.
     let success = unsafe {
@@ -102,20 +173,13 @@ fn read_wininet() -> io::Result<(u32, String, String)> {
             &mut length,
         )
     };
-    let error = (success == 0).then(io::Error::last_os_error);
-    // Each union arm is selected by its dwOption, and the zeroed string pointers are safe
-    // to inspect even when a query fails after filling only part of the options.
-    let (flags, server, bypass) = unsafe {
-        (
-            options[0].Value.dwValue,
-            take_wininet_string(options[1].Value.pszValue),
-            take_wininet_string(options[2].Value.pszValue),
-        )
-    };
-    match error {
-        Some(error) => Err(io::Error::other(format!("读取 Windows 代理失败。{error}"))),
-        None => Ok((flags, server?, bypass?)),
+    if success == 0 {
+        return Err(io::Error::other(format!(
+            "读取 Windows 代理失败。{}",
+            io::Error::last_os_error()
+        )));
     }
+    Ok(())
 }
 
 unsafe fn take_wininet_string(value: *mut u16) -> io::Result<String> {
@@ -134,58 +198,31 @@ unsafe fn take_wininet_string(value: *mut u16) -> io::Result<String> {
     }
 }
 
-fn write_wininet(before: &Settings, target: &Settings) -> io::Result<()> {
-    let mut server = wide(&target.server);
-    let mut bypass = wide(&target.bypass);
-    let options = [
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_FLAGS,
-            Value: INTERNET_PER_CONN_OPTIONW_0 {
+fn write_wininet(before: &Settings, target: &Settings, applied: &mut Settings) -> io::Result<()> {
+    // Set the endpoint before enabling it, and track each successful call so a
+    // partial failure can only roll back fields this operation actually wrote.
+    if before.server != target.server {
+        write_wininet_string(INTERNET_PER_CONN_PROXY_SERVER, &target.server)?;
+        applied.server.clone_from(&target.server);
+    }
+    if before.bypass != target.bypass {
+        write_wininet_string(INTERNET_PER_CONN_PROXY_BYPASS, &target.bypass)?;
+        applied.bypass.clone_from(&target.bypass);
+    }
+    if before.flags != target.flags {
+        write_wininet_option(
+            INTERNET_PER_CONN_FLAGS,
+            INTERNET_PER_CONN_OPTIONW_0 {
                 dwValue: target.flags,
             },
-        },
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_PROXY_SERVER,
-            Value: INTERNET_PER_CONN_OPTIONW_0 {
-                pszValue: server.as_mut_ptr(),
-            },
-        },
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
-            Value: INTERNET_PER_CONN_OPTIONW_0 {
-                pszValue: bypass.as_mut_ptr(),
-            },
-        },
-    ];
-    // Only write options changed by the operation, so reset cannot reapply the stored endpoint.
-    let changed = [
-        before.flags != target.flags,
-        before.server != target.server,
-        before.bypass != target.bypass,
-    ];
-    let mut options: Vec<_> = options
-        .into_iter()
-        .zip(changed)
-        .filter_map(|(option, changed)| changed.then_some(option))
-        .collect();
-    if options.is_empty() {
-        return Ok(());
+        )?;
+        applied.flags = target.flags;
     }
-    let mut list = option_list(&mut options);
-    // The list and pointed-to UTF-16 buffers remain live for the synchronous API call.
-    let success = unsafe {
-        InternetSetOptionW(
-            ptr::null(),
-            INTERNET_OPTION_PER_CONNECTION_OPTION,
-            ptr::from_mut(&mut list).cast(),
-            list.dwSize,
-        )
-    };
-    if success == 0 {
-        return Err(io::Error::other(format!(
-            "写入 Windows 代理失败。{}",
-            io::Error::last_os_error()
-        )));
+    if before.flags == applied.flags
+        && before.server == applied.server
+        && before.bypass == applied.bypass
+    {
+        return Ok(());
     }
     // Publish the system change and refresh the current WinINet instance's cache.
     for option in [
@@ -202,19 +239,58 @@ fn write_wininet(before: &Settings, target: &Settings) -> io::Result<()> {
     Ok(())
 }
 
-fn read_env() -> io::Result<[Option<EnvValue>; 3]> {
+fn write_wininet_string(option: u32, value: &str) -> io::Result<()> {
+    let mut value = wide(value);
+    write_wininet_option(
+        option,
+        INTERNET_PER_CONN_OPTIONW_0 {
+            pszValue: value.as_mut_ptr(),
+        },
+    )
+}
+
+fn write_wininet_option(option: u32, value: INTERNET_PER_CONN_OPTIONW_0) -> io::Result<()> {
+    let mut option = INTERNET_PER_CONN_OPTIONW {
+        dwOption: option,
+        Value: value,
+    };
+    let mut list = option_list(slice::from_mut(&mut option));
+    // The list and pointed-to UTF-16 buffers remain live for the synchronous API call.
+    let success = unsafe {
+        InternetSetOptionW(
+            ptr::null(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            ptr::from_mut(&mut list).cast(),
+            list.dwSize,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::other(format!(
+            "写入 Windows 代理失败。{}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn read_env(include_no_proxy: bool) -> io::Result<[Option<EnvValue>; 3]> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
     let key = match user.open_subkey_with_flags("Environment", KEY_QUERY_VALUE) {
         Ok(key) => key,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok([None, None, None]),
         Err(error) => return Err(error),
     };
-    read_env_values(&key)
+    read_env_values(&key, include_no_proxy)
 }
 
-fn read_env_values(key: &RegKey) -> io::Result<[Option<EnvValue>; 3]> {
+fn read_env_values(key: &RegKey, include_no_proxy: bool) -> io::Result<[Option<EnvValue>; 3]> {
+    let names = if include_no_proxy {
+        &ENV_NAMES[..]
+    } else {
+        &ENV_NAMES[..2]
+    };
     let mut values = [None, None, None];
-    for (name, value) in ENV_NAMES.into_iter().zip(&mut values) {
+    for (&name, value) in names.iter().zip(&mut values) {
         match key.get_raw_value(name) {
             Ok(raw) if matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ) => {
                 // Preserve the exact registry bytes, including expandable values and empty strings.
@@ -231,7 +307,11 @@ fn read_env_values(key: &RegKey) -> io::Result<[Option<EnvValue>; 3]> {
     Ok(values)
 }
 
-fn write_env(before: &[Option<EnvValue>; 3], values: &[Option<EnvValue>; 3]) -> io::Result<()> {
+fn write_env(
+    before: &[Option<EnvValue>; 3],
+    values: &[Option<EnvValue>; 3],
+    applied: &mut [Option<EnvValue>; 3],
+) -> io::Result<()> {
     if before == values {
         return Ok(());
     }
@@ -251,34 +331,19 @@ fn write_env(before: &[Option<EnvValue>; 3], values: &[Option<EnvValue>; 3]) -> 
         }
         Err(error) => return Err(error),
     };
-    write_env_values(&key, before, values)?;
-
-    // Each top-level window gets its own timeout, so broadcast away from the UI thread.
-    std::thread::spawn(|| {
-        let environment = wide("Environment");
-        // The message uses the UTF-16 buffer only during this synchronous broadcast.
-        unsafe {
-            SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                0,
-                environment.as_ptr() as isize,
-                SMTO_ABORTIFHUNG,
-                150,
-                ptr::null_mut(),
-            );
-        }
-    });
-    Ok(())
+    write_env_values(&key, before, values, applied)
 }
 
 fn write_env_values(
     key: &RegKey,
     before: &[Option<EnvValue>; 3],
     values: &[Option<EnvValue>; 3],
+    applied: &mut [Option<EnvValue>; 3],
 ) -> io::Result<()> {
     // An unmodified entry (such as NO_PROXY during reset) is never written to the registry.
-    for ((name, value), old) in ENV_NAMES.into_iter().zip(values).zip(before) {
+    for (index, name) in ENV_NAMES.into_iter().enumerate() {
+        let old = &before[index];
+        let value = &values[index];
         if old == value {
             continue;
         }
@@ -295,11 +360,13 @@ fn write_env_values(
                     bytes: value.bytes.as_slice().into(),
                 },
             )?;
-        } else if let Err(error) = key.delete_value(name)
-            && error.kind() != io::ErrorKind::NotFound
-        {
+        } else if let Err(error) = key.delete_value(name) {
+            if error.kind() == io::ErrorKind::NotFound {
+                continue; // Another process already removed the value.
+            }
             return Err(error);
         }
+        applied[index].clone_from(value);
     }
     Ok(())
 }
@@ -338,14 +405,17 @@ mod tests {
                 Some(EnvValue::string("")),
                 Some(EnvValue::string("localhost")),
             ];
-            write_env_values(&key, &[None, None, None], &first)?;
-            let stored = read_env_values(&key)?;
+            let empty = [None, None, None];
+            let mut applied = empty.clone();
+            write_env_values(&key, &empty, &first, &mut applied)?;
+            assert_eq!(applied, first);
+            let stored = read_env_values(&key, true)?;
             // Simulate another program changing NO_PROXY after the operation read its snapshot.
-            let mut external = first.clone();
-            external[2] = Some(EnvValue::string("external.test"));
-            write_env_values(&key, &first, &external)?;
-            write_env_values(&key, &first, &[None, None, first[2].clone()])?;
-            Ok((first, stored, read_env_values(&key)?))
+            key.set_value("NO_PROXY", &"external.test")?;
+            let target = [None, None, first[2].clone()];
+            write_env_values(&key, &first, &target, &mut applied)?;
+            assert_eq!(applied, target);
+            Ok((first, stored, read_env_values(&key, true)?))
         })();
         drop(key);
         user.delete_subkey(&path).unwrap();
@@ -355,5 +425,30 @@ mod tests {
             cleared,
             [None, None, Some(EnvValue::string("external.test"))]
         );
+    }
+
+    #[test]
+    fn environment_reset_ignores_a_non_string_no_proxy_value() {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(r"Software\WinProxyChange-reset-test-{}", std::process::id());
+        let (key, _) = user.create_subkey(&path).unwrap();
+        let result = (|| -> io::Result<_> {
+            key.set_value("HTTP_PROXY", &"http://example.test:8080")?;
+            key.set_value("HTTPS_PROXY", &"http://example.test:8080")?;
+            key.set_value("NO_PROXY", &123_u32)?;
+            let before = read_env_values(&key, false)?;
+            let mut applied = before.clone();
+            write_env_values(&key, &before, &[None, None, None], &mut applied)?;
+            assert_eq!(applied, [None, None, None]);
+            Ok((
+                read_env_values(&key, false)?,
+                key.get_value::<u32, _>("NO_PROXY")?,
+            ))
+        })();
+        drop(key);
+        user.delete_subkey(&path).unwrap();
+        let (cleared, no_proxy) = result.unwrap();
+        assert_eq!(cleared, [None, None, None]);
+        assert_eq!(no_proxy, 123);
     }
 }

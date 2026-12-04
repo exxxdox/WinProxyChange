@@ -10,6 +10,9 @@ struct FakeWindows {
     ignore_writes: bool,
     only_scope: Option<Scope>,
     unreadable: Option<Scope>,
+    fail_before_environment: bool,
+    external_http_on_write: bool,
+    external_server_on_failure: bool,
 }
 
 impl Backend for FakeWindows {
@@ -42,36 +45,56 @@ impl Backend for FakeWindows {
         })
     }
 
-    fn write(&mut self, scope: Scope, before: &Settings, settings: &Settings) -> io::Result<()> {
+    fn write(
+        &mut self,
+        scope: Scope,
+        before: &Settings,
+        settings: &Settings,
+        applied: &mut Settings,
+    ) -> io::Result<()> {
         assert!(self.only_scope.is_none_or(|expected| expected == scope));
+        if std::mem::take(&mut self.external_http_on_write) {
+            self.current.env[0] = Some(EnvValue::string("http://external.test:3128"));
+        }
+        if std::mem::take(&mut self.fail_before_environment) {
+            return Err(io::Error::other("write failed before touching any store"));
+        }
         if self.ignore_writes {
             return Ok(());
         }
         if scope.includes_system() {
             if before.flags != settings.flags {
                 self.current.flags = settings.flags;
+                applied.flags = settings.flags;
             }
             if before.server != settings.server {
                 self.current.server.clone_from(&settings.server);
+                applied.server.clone_from(&settings.server);
             }
             if before.bypass != settings.bypass {
                 self.current.bypass.clone_from(&settings.bypass);
+                applied.bypass.clone_from(&settings.bypass);
             }
         }
         if self.failures > 0 {
             self.failures -= 1;
+            if std::mem::take(&mut self.external_server_on_failure) {
+                self.current.server = "external.test:3128".into();
+            }
             return Err(io::Error::other("environment write failed"));
         }
         if scope.includes_environment() {
-            for ((current, old), target) in self
+            for (((current, old), target), applied) in self
                 .current
                 .env
                 .iter_mut()
                 .zip(&before.env)
                 .zip(&settings.env)
+                .zip(&mut applied.env)
             {
                 if old != target {
                     current.clone_from(target);
+                    applied.clone_from(target);
                 }
             }
         }
@@ -154,7 +177,7 @@ fn profiles_persist_and_reset_disables_proxy_after_restart() {
             ]
         );
         app.delete_profile(1).unwrap();
-        assert_eq!(app.active_system(), Some("Second"));
+        assert_eq!(windows.current.server, "proxy.test:8888");
     }
     let mut app = App::open(dir.path()).unwrap();
     assert_eq!(app.profiles()[0].name, "Updated");
@@ -185,7 +208,7 @@ fn failed_switch_rolls_back_to_the_preceding_state() {
     windows.failures = 1;
     assert!(app.apply(1, Scope::Both, &mut windows).is_err());
     assert_eq!(windows.current, first);
-    assert_eq!(app.active_system(), Some("First"));
+    assert!(!app.needs_recovery());
 }
 
 #[test]
@@ -239,7 +262,7 @@ fn successful_api_call_requires_matching_readback() {
     app.save_profile(None, profile("Local", "localhost", "8080"))
         .unwrap();
     assert!(app.apply(0, Scope::Both, &mut windows).is_err());
-    assert_eq!(app.active_system(), None);
+    assert!(!app.needs_recovery());
 }
 
 #[test]
@@ -256,7 +279,6 @@ fn editing_a_saved_profile_replaces_it_without_switching() {
     assert_eq!(app.profiles().len(), 1);
     assert_eq!(app.profiles()[0].name, "Alternate");
     assert_eq!(app.profiles()[0].endpoint(), "127.0.0.1:8888");
-    assert_eq!(app.active_system(), None);
 }
 
 #[test]
@@ -273,7 +295,6 @@ fn duplicate_profile_preserves_values_and_leaves_the_applied_profile_unchanged()
 
     let copy = app.duplicate_profile(0).unwrap();
     assert_eq!(copy, 2);
-    assert_eq!(app.active_system(), Some("Local"));
     assert_eq!(windows.current, applied);
     assert!(app.duplicate_profile(99).is_err());
     drop(app);
@@ -323,8 +344,6 @@ fn targets_can_use_different_profiles() {
         windows.current.env[0],
         Some(EnvValue::string("http://localhost:8888"))
     );
-    assert_eq!(app.active_system(), Some("System"));
-    assert_eq!(app.active_environment(), Some("Environment"));
 }
 
 #[test]
@@ -374,8 +393,6 @@ fn reads_legacy_state_and_resets_without_applying_its_old_backup() {
     });
     std::fs::write(dir.path().join("state.json"), saved.to_string()).unwrap();
     let mut app = App::open(dir.path()).unwrap();
-    assert_eq!(app.active_system(), Some("Old profile"));
-    assert_eq!(app.active_environment(), Some("Old profile"));
     let mut windows = FakeWindows {
         only_scope: Some(Scope::Both),
         ..Default::default()
@@ -430,11 +447,9 @@ fn reset_failure_rolls_back_and_can_be_retried() {
     windows.failures = 1;
     assert!(app.reset(&mut windows).is_err());
     assert_eq!(windows.current, before);
-    assert_eq!(app.active_system(), Some("Local"));
+    assert!(!app.needs_recovery());
 
     app.reset(&mut windows).unwrap();
-    assert_eq!(app.active_system(), None);
-    assert_eq!(app.active_environment(), None);
     assert_eq!(windows.current.env, [None, None, before.env[2].clone()]);
 }
 
@@ -490,4 +505,126 @@ fn current_status_keeps_the_readable_scope_when_the_other_fails() {
         app.current_status(&windows),
         ["读取失败", "仅设置 HTTPS_PROXY，未匹配配置"]
     );
+}
+
+#[test]
+fn environment_can_be_reset_when_system_policy_blocks_lan_settings() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows {
+        only_scope: Some(Scope::Environment),
+        ..Default::default()
+    };
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.apply(0, Scope::Environment, &mut windows).unwrap();
+    let no_proxy = windows.current.env[2].clone();
+    app.reset_scope(Scope::Environment, &mut windows).unwrap();
+    assert_eq!(windows.current.env, [None, None, no_proxy]);
+}
+
+#[test]
+fn scoped_reset_clears_only_the_corresponding_legacy_recovery_scope() {
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("state.json"),
+        r#"{"profiles":[],"active":"Retired","pending":true}"#,
+    )
+    .unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    assert!(app.needs_recovery_for(Scope::Both));
+    app.reset_scope(Scope::Environment, &mut windows).unwrap();
+    drop(app);
+
+    let mut app = App::open(dir.path()).unwrap();
+    assert!(app.needs_recovery_for(Scope::System));
+    assert!(!app.needs_recovery_for(Scope::Environment));
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.apply(0, Scope::Environment, &mut windows).unwrap();
+    assert!(app.apply(0, Scope::System, &mut windows).is_err());
+    app.reset_scope(Scope::System, &mut windows).unwrap();
+    assert!(!app.needs_recovery());
+    assert!(windows.current.env[0].is_some());
+
+    let saved = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
+    assert!(!saved.contains("active"));
+    assert!(!saved.contains("Retired"));
+}
+
+#[test]
+fn rollback_preserves_an_external_write_to_an_untouched_variable() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows {
+        external_http_on_write: true,
+        fail_before_environment: true,
+        ..Default::default()
+    };
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+
+    assert!(app.apply(0, Scope::Both, &mut windows).is_err());
+    assert_eq!(
+        windows.current.env[0],
+        Some(EnvValue::string("http://external.test:3128"))
+    );
+    assert!(!app.needs_recovery());
+}
+
+#[test]
+fn rollback_preserves_an_external_replacement_of_a_written_field() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows {
+        current: Settings {
+            flags: 1,
+            server: "previous.test:3128".into(),
+            ..Default::default()
+        },
+        failures: 1,
+        external_server_on_failure: true,
+        ..Default::default()
+    };
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+
+    assert!(app.apply(0, Scope::Both, &mut windows).is_err());
+    assert_eq!(windows.current.server, "external.test:3128");
+    assert_eq!(windows.current.flags, 1);
+    assert!(windows.current.bypass.is_empty());
+    assert!(!app.needs_recovery());
+}
+
+#[test]
+fn applying_an_already_matching_profile_checks_every_selected_value() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.apply(0, Scope::Environment, &mut windows).unwrap();
+
+    windows.external_http_on_write = true;
+    assert!(app.apply(0, Scope::Environment, &mut windows).is_err());
+    assert_eq!(
+        windows.current.env[0],
+        Some(EnvValue::string("http://external.test:3128"))
+    );
+}
+
+#[test]
+fn environment_status_matches_equivalent_literal_registry_strings() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.apply(0, Scope::Environment, &mut windows).unwrap();
+
+    let http = windows.current.env[0].as_mut().unwrap();
+    http.expandable = true;
+    http.bytes.truncate(http.bytes.len() - 2);
+    assert_eq!(app.current_status(&windows)[1], "Local");
 }

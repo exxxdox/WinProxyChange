@@ -10,7 +10,14 @@ mod windows;
 
 #[cfg(windows)]
 mod desktop {
-    use std::{cell::RefCell, io, path::Path, rc::Rc, time::Duration};
+    use std::{
+        cell::RefCell,
+        io,
+        path::Path,
+        rc::Rc,
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
 
     use slint::{ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel};
     use win_proxy_change::{App, Profile, Scope};
@@ -19,26 +26,63 @@ mod desktop {
 
     slint::include_modules!();
 
+    #[derive(Default)]
+    struct EnvironmentNotification(Option<JoinHandle<io::Result<()>>>);
+
+    impl EnvironmentNotification {
+        fn start(
+            &mut self,
+            notify: impl FnOnce() -> io::Result<()> + Send + 'static,
+        ) -> io::Result<()> {
+            self.0 = Some(thread::Builder::new().spawn(notify)?);
+            Ok(())
+        }
+
+        fn poll(&mut self) -> Option<io::Result<()>> {
+            if self.0.as_ref().is_some_and(JoinHandle::is_finished) {
+                self.wait()
+            } else {
+                None
+            }
+        }
+
+        fn wait(&mut self) -> Option<io::Result<()>> {
+            self.0.take().map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("通知线程异常退出")))
+            })
+        }
+    }
+
     pub fn run() -> Result<(), slint::PlatformError> {
         let ui = ProxyWindow::new()?;
+        let notification = Rc::new(RefCell::new(EnvironmentNotification::default()));
         let app = std::env::home_dir()
             .ok_or_else(|| io::Error::other("找不到用户主目录"))
             .and_then(|home| open_app(&home));
         let _status_timer = match app {
-            Ok(app) => Some(bind(&ui, app)),
+            Ok(app) => Some(bind(&ui, app, &notification)),
             Err(error) => {
                 report(&ui, Err(error), "");
                 None
             }
         };
-        ui.run()
+        let result = ui.run();
+        // Closing the last window must not end the process while a broadcast is in flight.
+        let _ = notification.borrow_mut().wait();
+        result
     }
 
     fn open_app(home: &Path) -> io::Result<App> {
         App::open(&home.join(".config").join("win-proxy-change"))
     }
 
-    fn bind(ui: &ProxyWindow, app: App) -> Timer {
+    fn bind(
+        ui: &ProxyWindow,
+        app: App,
+        notification: &Rc<RefCell<EnvironmentNotification>>,
+    ) -> Timer {
         ui.set_ready(true);
         refresh(ui, &app);
         load_form(ui, &app, if app.profiles().is_empty() { -1 } else { 0 });
@@ -122,40 +166,89 @@ mod desktop {
             report(&ui, result, "配置已删除。");
         });
 
+        let notification_timer = Rc::new(Timer::default());
         let weak = ui.as_weak();
         let state = app.clone();
+        let apply_notification = notification.clone();
+        let apply_timer = notification_timer.clone();
         ui.on_apply_profile(move |scope| {
             let Some(ui) = weak.upgrade() else { return };
             let mut app = state.borrow_mut();
-            let (scope, message) = match scope {
-                ApplyScope::System => (Scope::System, "已应用到系统代理。"),
-                ApplyScope::Environment => (
-                    Scope::Environment,
-                    "已应用到环境变量。已打开的终端可能需要重启。",
-                ),
-                ApplyScope::Both => (
-                    Scope::Both,
-                    "已应用到系统代理和环境变量。已打开的终端可能需要重启。",
-                ),
+            let scope = app_scope(scope);
+            let message = match scope {
+                Scope::System => "已应用到系统代理。",
+                Scope::Environment => "已应用到环境变量。已打开的终端可能需要重启。",
+                Scope::Both => "已应用到系统代理和环境变量。已打开的终端可能需要重启。",
             };
             let result = app.apply(ui.get_selected() as usize, scope, &mut Windows);
             refresh(&ui, &app);
             report(&ui, result, message);
+            if scope.includes_environment() {
+                notify_environment(&ui, &apply_notification, &apply_timer);
+            }
         });
 
         let weak = ui.as_weak();
-        ui.on_reset_settings(move || {
+        let notification = notification.clone();
+        ui.on_reset_settings(move |scope| {
             let Some(ui) = weak.upgrade() else { return };
             let mut app = app.borrow_mut();
-            let result = app.reset(&mut Windows);
+            let scope = app_scope(scope);
+            let message = match scope {
+                Scope::System => "已关闭 Windows 手动代理。",
+                Scope::Environment => "已删除用户级 HTTP_PROXY 和 HTTPS_PROXY。",
+                Scope::Both => "已关闭手动代理并删除用户级 HTTP_PROXY 和 HTTPS_PROXY。",
+            };
+            let result = app.reset_scope(scope, &mut Windows);
             refresh(&ui, &app);
-            report(
-                &ui,
-                result,
-                "已关闭手动代理并删除用户级 HTTP_PROXY 和 HTTPS_PROXY。",
-            );
+            report(&ui, result, message);
+            if scope.includes_environment() {
+                notify_environment(&ui, &notification, &notification_timer);
+            }
         });
         timer
+    }
+
+    fn app_scope(scope: ApplyScope) -> Scope {
+        match scope {
+            ApplyScope::System => Scope::System,
+            ApplyScope::Environment => Scope::Environment,
+            ApplyScope::Both => Scope::Both,
+        }
+    }
+
+    fn notify_environment(
+        ui: &ProxyWindow,
+        notification: &Rc<RefCell<EnvironmentNotification>>,
+        timer: &Rc<Timer>,
+    ) {
+        // Rollbacks and no-op retries also need a chance to update other processes.
+        if let Err(error) = notification.borrow_mut().start(Windows::notify_environment) {
+            report_notification(ui, Err(error));
+            return;
+        }
+        ui.set_notification_error("".into());
+        ui.set_notifying(true);
+        let weak = ui.as_weak();
+        let weak_timer = Rc::downgrade(timer);
+        let notification = notification.clone();
+        timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            if let Some(result) = notification.borrow_mut().poll() {
+                if let Some(timer) = weak_timer.upgrade() {
+                    timer.stop();
+                }
+                if let Some(ui) = weak.upgrade() {
+                    report_notification(&ui, result);
+                }
+            }
+        });
+    }
+
+    fn report_notification(ui: &ProxyWindow, result: io::Result<()>) {
+        ui.set_notifying(false);
+        ui.set_notification_error(result.err().map_or_else(Default::default, |error| {
+            format!("通知其他应用刷新环境变量失败。可重新执行操作以再次通知。{error}").into()
+        }));
     }
 
     fn refresh(ui: &ProxyWindow, app: &App) {
@@ -166,7 +259,8 @@ mod desktop {
             .into(),
         );
         refresh_current_status(ui, app);
-        ui.set_needs_recovery(app.needs_recovery());
+        ui.set_system_needs_recovery(app.needs_recovery_for(Scope::System));
+        ui.set_environment_needs_recovery(app.needs_recovery_for(Scope::Environment));
     }
 
     fn refresh_current_status(ui: &ProxyWindow, app: &App) {
@@ -205,7 +299,30 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::sync::mpsc;
         use tempfile::tempdir;
+
+        #[test]
+        fn notification_stays_pending_reports_failure_and_allows_retry() {
+            let mut notification = EnvironmentNotification::default();
+            let (release, wait) = mpsc::channel();
+            notification
+                .start(move || {
+                    wait.recv().unwrap();
+                    Err(io::Error::other("broadcast failed"))
+                })
+                .unwrap();
+
+            assert!(notification.poll().is_none());
+            release.send(()).unwrap();
+            assert_eq!(
+                notification.wait().unwrap().unwrap_err().to_string(),
+                "broadcast failed"
+            );
+
+            notification.start(|| Ok(())).unwrap();
+            assert!(notification.wait().unwrap().is_ok());
+        }
 
         #[test]
         fn stores_profiles_and_lock_under_dot_config_in_the_user_home() {

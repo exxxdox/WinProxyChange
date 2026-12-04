@@ -152,9 +152,24 @@ impl EnvValue {
                 .collect(),
         }
     }
+
+    fn literal_text(&self) -> Option<String> {
+        let (units, remainder) = self.bytes.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+        let end = units
+            .iter()
+            .rposition(|&unit| unit != 0)
+            .map_or(0, |index| index + 1);
+        let text = String::from_utf16(&units[..end]).ok()?;
+        // A literal expandable string works like a plain string. Actual expansions depend on the client.
+        (!text.contains('\0') && !(self.expandable && text.contains('%'))).then_some(text)
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Scope {
     System,
     Environment,
@@ -169,22 +184,42 @@ impl Scope {
     pub fn includes_environment(self) -> bool {
         matches!(self, Self::Environment | Self::Both)
     }
+
+    fn from_parts(system: bool, environment: bool) -> Option<Self> {
+        match (system, environment) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::System),
+            (false, true) => Some(Self::Environment),
+            (false, false) => None,
+        }
+    }
 }
 
 pub trait Backend {
     // Unselected fields retain their defaults and their settings stores are left unread.
     fn read(&self, scope: Scope) -> io::Result<Settings>;
-    fn write(&mut self, scope: Scope, before: &Settings, target: &Settings) -> io::Result<()>;
+
+    // Reset does not need the stored proxy address, bypass list or NO_PROXY value.
+    fn read_for_reset(&self, scope: Scope) -> io::Result<Settings> {
+        self.read(scope)
+    }
+
+    // Record successful changes as they happen so rollback can leave untouched fields alone.
+    fn write(
+        &mut self,
+        scope: Scope,
+        before: &Settings,
+        target: &Settings,
+        applied: &mut Settings,
+    ) -> io::Result<()>;
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct State {
     profiles: Vec<Profile>,
-    active_system: Option<String>,
-    active_environment: Option<String>,
-    #[serde(rename = "active", skip_serializing)]
-    legacy_active: Option<String>,
-    pending: bool,
+    pending_scope: Option<Scope>,
+    #[serde(rename = "pending", default, skip_serializing)]
+    legacy_pending: bool,
 }
 
 pub struct App {
@@ -211,9 +246,9 @@ impl App {
             Err(error) if error.kind() == io::ErrorKind::NotFound => State::default(),
             Err(error) => return Err(error),
         };
-        if let Some(active) = state.legacy_active.take() {
-            state.active_system = Some(active.clone());
-            state.active_environment = Some(active);
+        // An interrupted update from an older release could have targeted either store.
+        if std::mem::take(&mut state.legacy_pending) {
+            state.pending_scope = Some(Scope::Both);
         }
         Ok(Self {
             path,
@@ -224,14 +259,6 @@ impl App {
 
     pub fn profiles(&self) -> &[Profile] {
         &self.state.profiles
-    }
-
-    pub fn active_system(&self) -> Option<&str> {
-        self.state.active_system.as_deref()
-    }
-
-    pub fn active_environment(&self) -> Option<&str> {
-        self.state.active_environment.as_deref()
     }
 
     pub fn current_status(&self, backend: &impl Backend) -> [String; 2] {
@@ -264,7 +291,17 @@ impl App {
                         (false, true) => "仅设置 HTTPS_PROXY，未匹配配置",
                         _ => "已设置 HTTP(S)_PROXY，未匹配配置",
                     };
-                    self.matching_status(fallback, |profile| profile.settings(0).env == live.env)
+                    let [http, https, no_proxy] = live
+                        .env
+                        .each_ref()
+                        .map(|value| value.as_ref().and_then(EnvValue::literal_text));
+                    self.matching_status(fallback, |profile| {
+                        let endpoint = format!("http://{}", profile.endpoint());
+                        http.as_deref() == Some(endpoint.as_str())
+                            && https.as_deref() == Some(endpoint.as_str())
+                            && (no_proxy.as_deref() == Some(profile.no_proxy.as_str())
+                                || (live.env[2].is_none() && profile.no_proxy.is_empty()))
+                    })
                 }
             },
         );
@@ -281,7 +318,14 @@ impl App {
     }
 
     pub fn needs_recovery(&self) -> bool {
-        self.state.pending
+        self.state.pending_scope.is_some()
+    }
+
+    pub fn needs_recovery_for(&self, scope: Scope) -> bool {
+        self.state.pending_scope.is_some_and(|pending| {
+            (scope.includes_system() && pending.includes_system())
+                || (scope.includes_environment() && pending.includes_environment())
+        })
     }
 
     pub fn save_profile(&mut self, index: Option<usize>, profile: Profile) -> io::Result<()> {
@@ -352,7 +396,7 @@ impl App {
         scope: Scope,
         backend: &mut impl Backend,
     ) -> io::Result<()> {
-        if self.needs_recovery() {
+        if self.needs_recovery_for(scope) {
             return Err(invalid("上次设置更新未完成，请先重置"));
         }
         let profile = self
@@ -362,34 +406,28 @@ impl App {
             .validated()?;
         let before = backend.read(scope)?;
         let target = profile.settings(before.flags);
-        self.change(backend, scope, &before, &target, |next| {
-            if scope.includes_system() {
-                next.active_system = Some(profile.name.clone());
-            }
-            if scope.includes_environment() {
-                next.active_environment = Some(profile.name);
-            }
-        })
+        self.change(backend, scope, &before, &target, false)
     }
 
     pub fn reset(&mut self, backend: &mut impl Backend) -> io::Result<()> {
-        let before = backend.read(Scope::Both)?;
+        self.reset_scope(Scope::Both, backend)
+    }
+
+    pub fn reset_scope(&mut self, scope: Scope, backend: &mut impl Backend) -> io::Result<()> {
+        let before = backend.read_for_reset(scope)?;
         let mut target = before.clone();
-        if target.flags & MANUAL_PROXY != 0 {
+        if scope.includes_system() && target.flags & MANUAL_PROXY != 0 {
             target.flags &= !MANUAL_PROXY;
             // A connection configured only for manual proxy needs a direct connection mode.
             if target.flags == 0 {
                 target.flags = DIRECT;
             }
         }
-        let [http, https, _] = &mut target.env;
-        *http = None;
-        *https = None;
-
-        self.change(backend, Scope::Both, &before, &target, |next| {
-            next.active_system = None;
-            next.active_environment = None;
-        })
+        if scope.includes_environment() {
+            target.env[0] = None;
+            target.env[1] = None;
+        }
+        self.change(backend, scope, &before, &target, true)
     }
 
     fn change(
@@ -398,24 +436,43 @@ impl App {
         scope: Scope,
         before: &Settings,
         target: &Settings,
-        finish: impl FnOnce(&mut State),
+        reset: bool,
     ) -> io::Result<()> {
         let previous = self.state.clone();
+        let previous_system = self.needs_recovery_for(Scope::System);
+        let previous_environment = self.needs_recovery_for(Scope::Environment);
         let mut recovery = previous.clone();
-        recovery.pending = true;
+        recovery.pending_scope = Scope::from_parts(
+            previous_system || scope.includes_system(),
+            previous_environment || scope.includes_environment(),
+        );
 
         // Record an interrupted update across restarts without storing old credentials.
-        let mut next = recovery.clone();
-        next.pending = false;
-        finish(&mut next);
+        let mut next = previous.clone();
+        if reset {
+            next.pending_scope = Scope::from_parts(
+                previous_system && !scope.includes_system(),
+                previous_environment && !scope.includes_environment(),
+            );
+        }
         self.save(recovery)?;
 
-        if let Err(error) =
-            write_checked(backend, scope, before, target).and_then(|()| self.save(next))
-        {
-            return match write_checked(backend, scope, target, before)
-                .and_then(|()| self.save(previous))
-            {
+        let mut applied = before.clone();
+        let result = backend
+            .write(scope, before, target, &mut applied)
+            .and_then(|()| verify_change(backend, scope, target, reset))
+            .and_then(|()| self.save(next));
+        if let Err(error) = result {
+            // Restore each store independently so a failed read in one cannot strand the other.
+            let system = rollback(backend, Scope::System, before, &applied, reset);
+            let environment = rollback(backend, Scope::Environment, before, &applied, reset);
+            let mut restored = previous;
+            restored.pending_scope = Scope::from_parts(
+                previous_system || system.is_err(),
+                previous_environment || environment.is_err(),
+            );
+            let save = self.save(restored);
+            return match system.and(environment).and(save) {
                 Ok(()) => Err(io::Error::other(format!("更新失败，已回滚。{error}"))),
                 Err(rollback) => Err(io::Error::other(format!(
                     "更新和回滚失败，请重试重置。{error} / {rollback}"
@@ -437,27 +494,116 @@ impl App {
     }
 }
 
-fn write_checked(
+fn verify_change(
+    backend: &impl Backend,
+    scope: Scope,
+    target: &Settings,
+    reset: bool,
+) -> io::Result<()> {
+    let actual = read_for_change(backend, scope, reset)?;
+    // Applying promises every selected value, while reset promises only proxy disablement.
+    let system_matches = if reset {
+        actual.flags & MANUAL_PROXY == 0
+    } else {
+        actual.flags == target.flags
+            && actual.server == target.server
+            && actual.bypass == target.bypass
+    };
+    let environment_matches = if reset {
+        actual.env[..2] == [None, None]
+    } else {
+        actual.env == target.env
+    };
+    if (scope.includes_system() && !system_matches)
+        || (scope.includes_environment() && !environment_matches)
+    {
+        Err(io::Error::other("Windows 设置读回与目标值不一致"))
+    } else {
+        Ok(())
+    }
+}
+
+fn read_for_change(backend: &impl Backend, scope: Scope, reset: bool) -> io::Result<Settings> {
+    if reset {
+        backend.read_for_reset(scope)
+    } else {
+        backend.read(scope)
+    }
+}
+
+fn rollback(
     backend: &mut impl Backend,
     scope: Scope,
     before: &Settings,
-    target: &Settings,
+    applied: &Settings,
+    reset: bool,
 ) -> io::Result<()> {
-    backend.write(scope, before, target)?;
-    let actual = backend.read(scope)?;
-    let system_matches = !scope.includes_system()
-        || ((before.flags == target.flags || actual.flags == target.flags)
-            && (before.server == target.server || actual.server == target.server)
-            && (before.bypass == target.bypass || actual.bypass == target.bypass));
-    let environment_matches = !scope.includes_environment()
-        || before
-            .env
-            .iter()
-            .zip(&target.env)
-            .zip(&actual.env)
-            .all(|((old, expected), observed)| old == expected || observed == expected);
-    if !system_matches || !environment_matches {
-        return Err(io::Error::other("Windows 设置读回与写入值不一致"));
+    let changed = if scope == Scope::System {
+        before.flags != applied.flags
+            || before.server != applied.server
+            || before.bypass != applied.bypass
+    } else {
+        before.env != applied.env
+    };
+    if !changed {
+        return Ok(());
+    }
+
+    let actual = read_for_change(backend, scope, reset)?;
+    let mut target = actual.clone();
+    if scope == Scope::System {
+        restore_field(
+            &actual.flags,
+            &applied.flags,
+            &before.flags,
+            &mut target.flags,
+        );
+        restore_field(
+            &actual.server,
+            &applied.server,
+            &before.server,
+            &mut target.server,
+        );
+        restore_field(
+            &actual.bypass,
+            &applied.bypass,
+            &before.bypass,
+            &mut target.bypass,
+        );
+    } else {
+        for (index, value) in target.env.iter_mut().enumerate() {
+            restore_field(
+                &actual.env[index],
+                &applied.env[index],
+                &before.env[index],
+                value,
+            );
+        }
+    }
+    if target == actual {
+        return Ok(());
+    }
+
+    let mut restored = actual.clone();
+    backend.write(scope, &actual, &target, &mut restored)?;
+    let verified = read_for_change(backend, scope, reset)?;
+    let system_matches = (actual.flags == target.flags || verified.flags == target.flags)
+        && (actual.server == target.server || verified.server == target.server)
+        && (actual.bypass == target.bypass || verified.bypass == target.bypass);
+    let environment_matches = (0..3).all(|index| {
+        actual.env[index] == target.env[index] || verified.env[index] == target.env[index]
+    });
+    if (scope == Scope::System && !system_matches)
+        || (scope == Scope::Environment && !environment_matches)
+    {
+        return Err(io::Error::other("Windows 设置读回与回滚值不一致"));
     }
     Ok(())
+}
+
+fn restore_field<T: Clone + PartialEq>(actual: &T, applied: &T, before: &T, target: &mut T) {
+    // Another desktop tool may have changed the field after this process wrote it.
+    if before != applied && actual == applied {
+        target.clone_from(before);
+    }
 }

@@ -36,7 +36,10 @@ export component ProxyWindow inherits Window {
     in property <int> selected: -1;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
-    in property <bool> needs-recovery;
+    in property <bool> system-needs-recovery;
+    in property <bool> environment-needs-recovery;
+    in property <bool> notifying;
+    in property <string> notification-error;
     in property <bool> ready;
     in property <string> message;
     in property <bool> message-error;
@@ -53,9 +56,15 @@ export component ProxyWindow inherits Window {
     callback duplicate-profile;
     callback delete-profile;
     callback apply-profile(ApplyScope);
-    callback reset-settings;
+    callback reset-settings(ApplyScope);
 
-    private property <bool> can-apply: root.ready && root.selected >= 0 && !root.dirty && !root.needs-recovery;
+    // Limit recovery to its own settings store and serialize environment broadcasts.
+    private property <bool> can-change-settings: root.ready && !root.notifying;
+    private property <bool> can-apply: root.can-change-settings && root.selected >= 0 && !root.dirty;
+    private property <string> recovery-message: root.system-needs-recovery && root.environment-needs-recovery
+        ? "系统代理和环境变量更新未完成，请重置"
+        : root.system-needs-recovery ? "系统代理更新未完成，请重置系统代理"
+        : root.environment-needs-recovery ? "环境变量更新未完成，请重置环境变量" : "";
 
     changed selected => {
         if root.selected < 0 {
@@ -98,12 +107,24 @@ export component ProxyWindow inherits Window {
                     }
                 }
                 VerticalLayout {
-                    width: 148px;
                     alignment: center;
-                    Button {
-                        text: "重置系统设置";
-                        enabled: root.ready;
-                        clicked => { root.reset-settings(); }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: "重置系统代理";
+                            enabled: root.can-change-settings;
+                            clicked => { root.reset-settings(ApplyScope.system); }
+                        }
+                        Button {
+                            text: "重置环境变量";
+                            enabled: root.can-change-settings;
+                            clicked => { root.reset-settings(ApplyScope.environment); }
+                        }
+                        Button {
+                            text: "重置全部";
+                            enabled: root.can-change-settings;
+                            clicked => { root.reset-settings(ApplyScope.both); }
+                        }
                     }
                 }
             }
@@ -243,18 +264,18 @@ export component ProxyWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                         Button {
                             text: "仅系统代理";
-                            enabled: root.can-apply;
+                            enabled: root.can-apply && !root.system-needs-recovery;
                             clicked => { root.apply-profile(ApplyScope.system); }
                         }
                         Button {
                             text: "仅环境变量";
-                            enabled: root.can-apply;
+                            enabled: root.can-apply && !root.environment-needs-recovery;
                             clicked => { root.apply-profile(ApplyScope.environment); }
                         }
                         Button {
                             text: "同时应用";
                             primary: true;
-                            enabled: root.can-apply;
+                            enabled: root.can-apply && !root.system-needs-recovery && !root.environment-needs-recovery;
                             clicked => { root.apply-profile(ApplyScope.both); }
                         }
                     }
@@ -264,10 +285,12 @@ export component ProxyWindow inherits Window {
 
         Text {
             min-height: 30px;
-            text: root.needs-recovery && !root.message-error ? "设置更新未完成，请重置"
-                : root.dirty && !root.message-error ? "编辑尚未保存"
-                : root.message != "" ? root.message : "切换后，已打开的终端可能需要重启。";
-            color: root.message-error ? #a32929 : #395561;
+            text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
+                + (root.dirty && !root.message-error ? "编辑尚未保存"
+                    : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
+                + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
+                    : root.notification-error != "" ? "\n" + root.notification-error : "");
+            color: root.message-error || root.notification-error != "" ? #a32929 : #395561;
             wrap: word-wrap;
             vertical-alignment: center;
         }
