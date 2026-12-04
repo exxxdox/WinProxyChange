@@ -1,0 +1,242 @@
+import { Button, LineEdit, StandardListView } from "std-widgets.slint";
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> example;
+    in-out property <string> value <=> editor.text;
+    callback edited;
+    spacing: 6px;
+    Text {
+        text: root.label;
+        color: #344956;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    editor := LineEdit {
+        min-height: 34px;
+        placeholder-text: root.example;
+        accessible-label: root.label;
+        edited => { root.edited(); }
+    }
+}
+
+export component ProxyWindow inherits Window {
+    title: "Windows 代理切换";
+    min-width: 730px;
+    min-height: 570px;
+    preferred-width: 860px;
+    preferred-height: 610px;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 14px;
+    background: #edf3f4;
+
+    in property <[StandardListViewItem]> profiles;
+    in property <int> selected: -1;
+    in property <string> active-name;
+    in property <bool> can-reset;
+    in property <bool> needs-recovery;
+    in property <bool> ready;
+    in property <string> message;
+    in property <bool> message-error;
+    in-out property <bool> dirty;
+    in-out property <string> profile-name <=> name-field.value;
+    in-out property <string> host <=> host-field.value;
+    in-out property <string> port <=> port-field.value;
+    in-out property <string> windows-bypass <=> win-field.value;
+    in-out property <string> no-proxy <=> env-field.value;
+
+    callback select-profile(int);
+    callback discard-profile;
+    callback save-profile;
+    callback delete-profile;
+    callback apply-profile;
+    callback reset-settings;
+
+    changed selected => {
+        if root.selected < 0 {
+            profile-list.current-item = -1;
+        } else {
+            profile-list.set-current-item(root.selected);
+        }
+    }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        Rectangle {
+            background: #123a43;
+            border-radius: 12px;
+            height: 86px;
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 5px;
+                    Text {
+                        text: "Windows 代理切换";
+                        font-size: 26px;
+                        font-weight: 700;
+                        color: #ffffff;
+                    }
+                    Text {
+                        text: root.needs-recovery ? "设置更新未完成，请重置"
+                            : root.active-name != "" ? "上次应用 · " + root.active-name : "尚未应用代理配置";
+                        color: #c1e2df;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    width: 148px;
+                    alignment: center;
+                    Button {
+                        text: "重置系统设置";
+                        enabled: root.ready && root.can-reset;
+                        clicked => { root.reset-settings(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+            vertical-stretch: 1;
+            Rectangle {
+                width: 220px;
+                background: #ffffff;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #dbe6e8;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "代理配置";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: #183a44;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            width: 62px;
+                            text: "新建";
+                            enabled: root.ready && !root.dirty;
+                            clicked => { root.select-profile(-1); }
+                        }
+                    }
+                    if root.profiles.length == 0 : Text {
+                        text: "暂无已保存的配置";
+                        color: #50636e;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        vertical-stretch: 1;
+                    }
+                    profile-list := StandardListView {
+                        visible: root.profiles.length > 0;
+                        model: root.profiles;
+
+                        enabled: root.ready && !root.dirty;
+                        accessible-label: "已保存的代理配置";
+                        current-item-changed(index) => {
+                            if index == root.selected { return; }
+                            if root.dirty {
+                                self.current-item = root.selected;
+                            } else {
+                                root.select-profile(index);
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #ffffff;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #dbe6e8;
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 11px;
+                    Text {
+                        text: root.selected < 0 ? "新建配置" : "编辑配置";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: #183a44;
+                    }
+
+                    name-field := Field {
+                        label: "配置名称";
+                        example: "例如 公司代理";
+                        edited => { root.dirty = true; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        host-field := Field {
+                            horizontal-stretch: 1;
+                            label: "代理地址";
+                            example: "127.0.0.1";
+                            edited => { root.dirty = true; }
+                        }
+                        port-field := Field {
+                            width: 124px;
+                            label: "端口";
+                            example: "7890";
+                            edited => { root.dirty = true; }
+                        }
+                    }
+                    win-field := Field {
+                        label: "Windows 不使用代理的条目（分号分隔）";
+                        example: "*.example.test;<local>";
+                        edited => { root.dirty = true; }
+                    }
+                    env-field := Field {
+                        label: "NO_PROXY（逗号分隔）";
+                        example: "localhost,127.0.0.1,.example.test";
+                        edited => { root.dirty = true; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: "删除";
+                            enabled: root.ready && root.selected >= 0 && !root.dirty;
+                            clicked => { root.delete-profile(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: "放弃编辑";
+                            enabled: root.ready && root.dirty;
+                            clicked => { root.discard-profile(); }
+                        }
+                        Button {
+                            text: "保存";
+                            enabled: root.ready && root.dirty;
+                            clicked => { root.save-profile(); }
+                        }
+                        Button {
+                            text: "切换到此配置";
+                            primary: true;
+                            enabled: root.ready && root.selected >= 0 && !root.dirty && !root.needs-recovery;
+                            clicked => { root.apply-profile(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            min-height: 30px;
+            text: root.dirty && !root.message-error ? "编辑尚未保存"
+                : root.message != "" ? root.message : "切换后，已打开的终端可能需要重启。";
+            color: root.message-error ? #a32929 : #395561;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}

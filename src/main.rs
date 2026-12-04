@@ -1,0 +1,162 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("WinProxyChange requires Windows.");
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+mod desktop {
+    use std::{cell::RefCell, io, path::PathBuf, rc::Rc};
+
+    use slint::{ComponentHandle, StandardListViewItem, VecModel};
+    use win_proxy_change::{App, Profile};
+
+    use crate::windows::Windows;
+
+    slint::include_modules!();
+
+    pub fn run() -> Result<(), slint::PlatformError> {
+        let ui = ProxyWindow::new()?;
+        match open_app() {
+            Ok(app) => bind(&ui, app),
+            Err(error) => report(&ui, Err(error), ""),
+        }
+        ui.run()
+    }
+
+    fn open_app() -> io::Result<App> {
+        let parent = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("找不到 LOCALAPPDATA"))?;
+        App::open(&parent.join("WinProxyChange"))
+    }
+
+    fn bind(ui: &ProxyWindow, app: App) {
+        ui.set_ready(true);
+        refresh(ui, &app);
+        load_form(ui, &app, if app.profiles().is_empty() { -1 } else { 0 });
+
+        let app = Rc::new(RefCell::new(app));
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_select_profile(move |index| {
+            if let Some(ui) = weak.upgrade() {
+                load_form(&ui, &state.borrow(), index);
+                report(&ui, Ok(()), "");
+            }
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_discard_profile(move || {
+            if let Some(ui) = weak.upgrade() {
+                load_form(&ui, &state.borrow(), ui.get_selected());
+                report(&ui, Ok(()), "");
+            }
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_save_profile(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = state.borrow_mut();
+            let index = usize::try_from(ui.get_selected()).ok();
+            let destination = index.unwrap_or(app.profiles().len());
+            let result = Profile::parse(
+                ui.get_profile_name().as_str(),
+                ui.get_host().as_str(),
+                ui.get_port().as_str(),
+                ui.get_windows_bypass().as_str(),
+                ui.get_no_proxy().as_str(),
+            )
+            .and_then(|profile| app.save_profile(index, profile));
+            if result.is_ok() {
+                refresh(&ui, &app);
+                load_form(&ui, &app, destination as i32);
+            }
+            report(&ui, result, "配置已保存。");
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_delete_profile(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = state.borrow_mut();
+            let index = ui.get_selected();
+            let result = app.delete_profile(index as usize);
+            if result.is_ok() {
+                refresh(&ui, &app);
+                load_form(&ui, &app, index.min(app.profiles().len() as i32 - 1));
+            }
+            report(&ui, result, "配置已删除。");
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_apply_profile(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = state.borrow_mut();
+            let result = app.apply(ui.get_selected() as usize, &mut Windows);
+            refresh(&ui, &app);
+            report(&ui, result, "已切换。已打开的终端可能需要重启。");
+        });
+
+        let weak = ui.as_weak();
+        ui.on_reset_settings(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = app.borrow_mut();
+            let result = app.reset(&mut Windows);
+            refresh(&ui, &app);
+            report(&ui, result, "已恢复首次切换前的设置。");
+        });
+    }
+
+    fn refresh(ui: &ProxyWindow, app: &App) {
+        ui.set_profiles(
+            Rc::new(VecModel::from_iter(app.profiles().iter().map(|profile| {
+                StandardListViewItem::from(slint::SharedString::from(profile.name.as_str()))
+            })))
+            .into(),
+        );
+        ui.set_active_name(app.active().unwrap_or_default().into());
+        ui.set_can_reset(app.can_reset());
+        ui.set_needs_recovery(app.needs_recovery());
+    }
+
+    fn load_form(ui: &ProxyWindow, app: &App, index: i32) {
+        let profile = usize::try_from(index)
+            .ok()
+            .and_then(|i| app.profiles().get(i));
+        ui.set_selected(if profile.is_some() { index } else { -1 });
+        ui.set_profile_name(profile.map_or("", |p| &p.name).into());
+        ui.set_host(profile.map_or("", |p| &p.host).into());
+        ui.set_port(
+            profile
+                .map(|p| p.port.to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        ui.set_windows_bypass(profile.map_or("", |p| &p.windows_bypass).into());
+        ui.set_no_proxy(profile.map_or("", |p| &p.no_proxy).into());
+        ui.set_dirty(false);
+    }
+
+    fn report(ui: &ProxyWindow, result: io::Result<()>, success: &str) {
+        ui.set_message_error(result.is_err());
+        ui.set_message(
+            result
+                .err()
+                .map_or_else(|| success.into(), |error| error.to_string().into()),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn main() -> Result<(), slint::PlatformError> {
+    desktop::run()
+}
