@@ -153,17 +153,68 @@ impl EnvValue {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Scope {
+    System,
+    Environment,
+    Both,
+}
+
+impl Scope {
+    pub fn includes_system(self) -> bool {
+        matches!(self, Self::System | Self::Both)
+    }
+
+    pub fn includes_environment(self) -> bool {
+        matches!(self, Self::Environment | Self::Both)
+    }
+}
+
 pub trait Backend {
-    fn read(&self) -> io::Result<Settings>;
-    fn write(&mut self, settings: &Settings) -> io::Result<()>;
+    // Unselected fields retain their defaults and their settings stores are left unread.
+    fn read(&self, scope: Scope) -> io::Result<Settings>;
+    fn write(&mut self, scope: Scope, settings: &Settings) -> io::Result<()>;
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct State {
     profiles: Vec<Profile>,
     baseline: Option<Settings>,
-    active: Option<String>,
+    baseline_scope: Option<Scope>,
+    active_system: Option<String>,
+    active_environment: Option<String>,
+    #[serde(rename = "active", skip_serializing)]
+    legacy_active: Option<String>,
     pending: bool,
+}
+
+impl State {
+    fn backed_up_scope(&self) -> Option<Scope> {
+        // Earlier versions always captured both stores and did not record a scope.
+        self.baseline
+            .as_ref()
+            .map(|_| self.baseline_scope.unwrap_or(Scope::Both))
+    }
+
+    fn remember(&mut self, scope: Scope, before: &Settings) {
+        let previous_scope = self.backed_up_scope();
+        let baseline = self.baseline.get_or_insert_with(Settings::default);
+
+        // Each store gets its own first-use snapshot, even when first applied at different times.
+        if scope.includes_system() && !previous_scope.is_some_and(Scope::includes_system) {
+            baseline.flags = before.flags;
+            baseline.server.clone_from(&before.server);
+            baseline.bypass.clone_from(&before.bypass);
+        }
+        if scope.includes_environment() && !previous_scope.is_some_and(Scope::includes_environment)
+        {
+            baseline.env.clone_from(&before.env);
+        }
+        self.baseline_scope = Some(match previous_scope {
+            Some(previous) if previous != scope => Scope::Both,
+            _ => scope,
+        });
+    }
 }
 
 pub struct App {
@@ -185,11 +236,15 @@ impl App {
             io::Error::other(format!("无法锁定配置目录，请关闭其他实例。{error}"))
         })?;
         let path = dir.join("state.json");
-        let state = match File::open(&path) {
+        let mut state: State = match File::open(&path) {
             Ok(file) => serde_json::from_reader(BufReader::new(file))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => State::default(),
             Err(error) => return Err(error),
         };
+        if let Some(active) = state.legacy_active.take() {
+            state.active_system = Some(active.clone());
+            state.active_environment = Some(active);
+        }
         Ok(Self {
             path,
             state,
@@ -201,8 +256,12 @@ impl App {
         &self.state.profiles
     }
 
-    pub fn active(&self) -> Option<&str> {
-        self.state.active.as_deref()
+    pub fn active_system(&self) -> Option<&str> {
+        self.state.active_system.as_deref()
+    }
+
+    pub fn active_environment(&self) -> Option<&str> {
+        self.state.active_environment.as_deref()
     }
 
     pub fn can_reset(&self) -> bool {
@@ -275,7 +334,12 @@ impl App {
         self.save(next)
     }
 
-    pub fn apply(&mut self, index: usize, backend: &mut impl Backend) -> io::Result<()> {
+    pub fn apply(
+        &mut self,
+        index: usize,
+        scope: Scope,
+        backend: &mut impl Backend,
+    ) -> io::Result<()> {
         if self.needs_recovery() {
             return Err(invalid("上次设置更新未完成，请先重置"));
         }
@@ -284,45 +348,57 @@ impl App {
             .get(index)
             .ok_or_else(|| invalid("找不到配置"))?
             .validated()?;
-        let before = backend.read()?;
+        let before = backend.read(scope)?;
         let target = profile.settings(before.flags);
-        let mut next = self.state.clone();
-        next.baseline.get_or_insert_with(|| before.clone());
-        next.active = Some(profile.name);
-        self.change(backend, &before, &target, next)
+        self.change(backend, scope, &before, &target, |next| {
+            if scope.includes_system() {
+                next.active_system = Some(profile.name.clone());
+            }
+            if scope.includes_environment() {
+                next.active_environment = Some(profile.name);
+            }
+        })
     }
 
     pub fn reset(&mut self, backend: &mut impl Backend) -> io::Result<()> {
-        let Some(mut target) = self.state.baseline.clone() else {
+        let (Some(mut target), Some(scope)) =
+            (self.state.baseline.clone(), self.state.backed_up_scope())
+        else {
             return Ok(());
         };
-        let before = backend.read()?;
-        let mut next = self.state.clone();
-        // Reset only the connection flags the application can change.
+        let before = backend.read(scope)?;
+        // Restore only the connection flags the application can change.
         let managed_flags = DIRECT | MANUAL_PROXY;
         target.flags = (before.flags & !managed_flags) | (target.flags & managed_flags);
-        next.baseline = None;
-        next.active = None;
-        self.change(backend, &before, &target, next)
+        self.change(backend, scope, &before, &target, |next| {
+            next.baseline = None;
+            next.baseline_scope = None;
+            next.active_system = None;
+            next.active_environment = None;
+        })
     }
 
     fn change(
         &mut self,
         backend: &mut impl Backend,
+        scope: Scope,
         before: &Settings,
         target: &Settings,
-        mut next: State,
+        finish: impl FnOnce(&mut State),
     ) -> io::Result<()> {
         let previous = self.state.clone();
         let mut recovery = previous.clone();
-        recovery.baseline.get_or_insert_with(|| before.clone());
+        recovery.remember(scope, before);
         recovery.pending = true;
 
-        // Save recovery data before changing either of the two Windows settings stores.
-        self.save(recovery)?;
+        // Persist the selected stores' recovery snapshots before any Windows writes.
+        let mut next = recovery.clone();
         next.pending = false;
-        if let Err(error) = write_checked(backend, target).and_then(|()| self.save(next)) {
-            return match write_checked(backend, before).and_then(|()| self.save(previous)) {
+        finish(&mut next);
+        self.save(recovery)?;
+
+        if let Err(error) = write_checked(backend, scope, target).and_then(|()| self.save(next)) {
+            return match write_checked(backend, scope, before).and_then(|()| self.save(previous)) {
                 Ok(()) => Err(io::Error::other(format!("更新失败，已回滚。{error}"))),
                 Err(rollback) => Err(io::Error::other(format!(
                     "更新和回滚失败，请重试重置。{error} / {rollback}"
@@ -344,9 +420,15 @@ impl App {
     }
 }
 
-fn write_checked(backend: &mut impl Backend, target: &Settings) -> io::Result<()> {
-    backend.write(target)?;
-    if backend.read()? != *target {
+fn write_checked(backend: &mut impl Backend, scope: Scope, target: &Settings) -> io::Result<()> {
+    backend.write(scope, target)?;
+    let actual = backend.read(scope)?;
+    let system_matches = !scope.includes_system()
+        || (actual.flags == target.flags
+            && actual.server == target.server
+            && actual.bypass == target.bypass);
+    let environment_matches = !scope.includes_environment() || actual.env == target.env;
+    if !system_matches || !environment_matches {
         return Err(io::Error::other("Windows 设置读回与写入值不一致"));
     }
     Ok(())

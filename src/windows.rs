@@ -1,6 +1,6 @@
 use std::{io, mem::size_of, ptr, slice};
 
-use win_proxy_change::{Backend, EnvValue, Settings};
+use win_proxy_change::{Backend, EnvValue, Scope, Settings};
 use windows_sys::Win32::{
     Foundation::GlobalFree,
     Networking::WinInet::{
@@ -27,21 +27,27 @@ const ENV_NAMES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
 pub struct Windows;
 
 impl Backend for Windows {
-    fn read(&self) -> io::Result<Settings> {
-        ensure_user_scope()?;
-        let (flags, server, bypass) = read_wininet()?;
-        Ok(Settings {
-            flags,
-            server,
-            bypass,
-            env: read_env()?,
-        })
+    fn read(&self, scope: Scope) -> io::Result<Settings> {
+        let mut settings = Settings::default();
+        if scope.includes_system() {
+            ensure_user_scope()?;
+            (settings.flags, settings.server, settings.bypass) = read_wininet()?;
+        }
+        if scope.includes_environment() {
+            settings.env = read_env()?;
+        }
+        Ok(settings)
     }
 
-    fn write(&mut self, settings: &Settings) -> io::Result<()> {
-        ensure_user_scope()?;
-        write_wininet(settings)?;
-        write_env(&settings.env)
+    fn write(&mut self, scope: Scope, settings: &Settings) -> io::Result<()> {
+        if scope.includes_system() {
+            ensure_user_scope()?;
+            write_wininet(settings)?;
+        }
+        if scope.includes_environment() {
+            write_env(&settings.env)?;
+        }
+        Ok(())
     }
 }
 

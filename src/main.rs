@@ -13,7 +13,7 @@ mod desktop {
     use std::{cell::RefCell, io, path::PathBuf, rc::Rc};
 
     use slint::{ComponentHandle, StandardListViewItem, VecModel};
-    use win_proxy_change::{App, Profile};
+    use win_proxy_change::{App, Profile, Scope};
 
     use crate::windows::Windows;
 
@@ -112,12 +112,23 @@ mod desktop {
 
         let weak = ui.as_weak();
         let state = app.clone();
-        ui.on_apply_profile(move || {
+        ui.on_apply_profile(move |scope| {
             let Some(ui) = weak.upgrade() else { return };
             let mut app = state.borrow_mut();
-            let result = app.apply(ui.get_selected() as usize, &mut Windows);
+            let (scope, message) = match scope {
+                ApplyScope::System => (Scope::System, "已应用到系统代理。"),
+                ApplyScope::Environment => (
+                    Scope::Environment,
+                    "已应用到环境变量。已打开的终端可能需要重启。",
+                ),
+                ApplyScope::Both => (
+                    Scope::Both,
+                    "已应用到系统代理和环境变量。已打开的终端可能需要重启。",
+                ),
+            };
+            let result = app.apply(ui.get_selected() as usize, scope, &mut Windows);
             refresh(&ui, &app);
-            report(&ui, result, "已切换。已打开的终端可能需要重启。");
+            report(&ui, result, message);
         });
 
         let weak = ui.as_weak();
@@ -126,7 +137,7 @@ mod desktop {
             let mut app = app.borrow_mut();
             let result = app.reset(&mut Windows);
             refresh(&ui, &app);
-            report(&ui, result, "已恢复首次切换前的设置。");
+            report(&ui, result, "已恢复各范围首次应用前的设置。");
         });
     }
 
@@ -137,7 +148,8 @@ mod desktop {
             })))
             .into(),
         );
-        ui.set_active_name(app.active().unwrap_or_default().into());
+        ui.set_active_system(app.active_system().unwrap_or_default().into());
+        ui.set_active_environment(app.active_environment().unwrap_or_default().into());
         ui.set_can_reset(app.can_reset());
         ui.set_needs_recovery(app.needs_recovery());
     }

@@ -20,6 +20,8 @@ component Field inherits VerticalLayout {
     }
 }
 
+export enum ApplyScope { system, environment, both }
+
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
     min-width: 730px;
@@ -32,7 +34,8 @@ export component ProxyWindow inherits Window {
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
-    in property <string> active-name;
+    in property <string> active-system;
+    in property <string> active-environment;
     in property <bool> can-reset;
     in property <bool> needs-recovery;
     in property <bool> ready;
@@ -50,8 +53,10 @@ export component ProxyWindow inherits Window {
     callback save-profile;
     callback duplicate-profile;
     callback delete-profile;
-    callback apply-profile;
+    callback apply-profile(ApplyScope);
     callback reset-settings;
+
+    private property <bool> can-apply: root.ready && root.selected >= 0 && !root.dirty && !root.needs-recovery;
 
     changed selected => {
         if root.selected < 0 {
@@ -84,7 +89,12 @@ export component ProxyWindow inherits Window {
                     }
                     Text {
                         text: root.needs-recovery ? "设置更新未完成，请重置"
-                            : root.active-name != "" ? "上次应用 · " + root.active-name : "尚未应用代理配置";
+                            : "系统代理 · " + (root.active-system == "" ? "尚未应用" : root.active-system);
+                        color: #c1e2df;
+                        overflow: elide;
+                    }
+                    if !root.needs-recovery : Text {
+                        text: "环境变量 · " + (root.active-environment == "" ? "尚未应用" : root.active-environment);
                         color: #c1e2df;
                         overflow: elide;
                     }
@@ -227,11 +237,27 @@ export component ProxyWindow inherits Window {
                             enabled: root.ready && root.dirty;
                             clicked => { root.save-profile(); }
                         }
+                    }
+
+                    // A separate apply row keeps all actions within the minimum window width.
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
                         Button {
-                            text: "切换到此配置";
+                            text: "仅系统代理";
+                            enabled: root.can-apply;
+                            clicked => { root.apply-profile(ApplyScope.system); }
+                        }
+                        Button {
+                            text: "仅环境变量";
+                            enabled: root.can-apply;
+                            clicked => { root.apply-profile(ApplyScope.environment); }
+                        }
+                        Button {
+                            text: "同时应用";
                             primary: true;
-                            enabled: root.ready && root.selected >= 0 && !root.dirty && !root.needs-recovery;
-                            clicked => { root.apply-profile(); }
+                            enabled: root.can-apply;
+                            clicked => { root.apply-profile(ApplyScope.both); }
                         }
                     }
                 }
