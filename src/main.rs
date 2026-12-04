@@ -84,6 +84,20 @@ mod desktop {
 
         let weak = ui.as_weak();
         let state = app.clone();
+        ui.on_duplicate_profile(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = state.borrow_mut();
+            let result = app
+                .duplicate_profile(ui.get_selected() as usize)
+                .map(|index| {
+                    refresh(&ui, &app);
+                    load_form(&ui, &app, index as i32);
+                });
+            report(&ui, result, "已保存副本。");
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
         ui.on_delete_profile(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut app = state.borrow_mut();

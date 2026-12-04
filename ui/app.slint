@@ -48,6 +48,7 @@ export component ProxyWindow inherits Window {
     callback select-profile(int);
     callback discard-profile;
     callback save-profile;
+    callback duplicate-profile;
     callback delete-profile;
     callback apply-profile;
     callback reset-settings;
@@ -205,6 +206,11 @@ export component ProxyWindow inherits Window {
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 8px;
+                        Button {
+                            text: "复制配置";
+                            enabled: root.ready && root.selected >= 0 && !root.dirty;
+                            clicked => { root.duplicate-profile(); }
+                        }
                         Button {
                             text: "删除";
                             enabled: root.ready && root.selected >= 0 && !root.dirty;

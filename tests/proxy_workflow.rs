@@ -205,3 +205,48 @@ fn editing_a_saved_profile_replaces_it_without_switching() {
     assert_eq!(app.profiles()[0].endpoint(), "127.0.0.1:8888");
     assert_eq!(app.active(), None);
 }
+
+#[test]
+fn duplicate_profile_preserves_values_and_leaves_the_applied_profile_unchanged() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.save_profile(None, profile("local（副本）", "localhost", "8888"))
+        .unwrap();
+    app.apply(0, &mut windows).unwrap();
+    let applied = windows.current.clone();
+
+    let copy = app.duplicate_profile(0).unwrap();
+    assert_eq!(copy, 2);
+    assert_eq!(app.active(), Some("Local"));
+    assert_eq!(windows.current, applied);
+    assert!(app.duplicate_profile(99).is_err());
+    drop(app);
+
+    let app = App::open(dir.path()).unwrap();
+    let original = &app.profiles()[0];
+    let duplicate = &app.profiles()[copy];
+    assert_eq!(duplicate.name, "Local（副本 2）");
+    assert_eq!(duplicate.endpoint(), original.endpoint());
+    assert_eq!(duplicate.windows_bypass, original.windows_bypass);
+    assert_eq!(duplicate.no_proxy, original.no_proxy);
+}
+
+#[test]
+fn duplicate_profile_keeps_unicode_names_within_the_length_limit() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let name = "代理".repeat(40);
+    app.save_profile(None, profile(&name, "localhost", "8080"))
+        .unwrap();
+
+    let copy = app.duplicate_profile(0).unwrap();
+
+    assert_eq!(
+        app.profiles()[copy].name,
+        format!("{}（副本）", "代理".repeat(38))
+    );
+    assert_eq!(app.profiles()[0].name, name);
+}

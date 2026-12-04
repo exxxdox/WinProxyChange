@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 const DIRECT: u32 = 1;
 const MANUAL_PROXY: u32 = 2;
+const MAX_PROFILE_NAME_LENGTH: usize = 80;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Profile {
@@ -28,7 +29,10 @@ impl Profile {
         no_proxy: &str,
     ) -> io::Result<Self> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        if name.is_empty()
+            || name.chars().count() > MAX_PROFILE_NAME_LENGTH
+            || name.chars().any(char::is_control)
+        {
             return Err(invalid("配置名称需要为 1–80 个字符"));
         }
         let host = host.trim();
@@ -212,12 +216,7 @@ impl App {
     pub fn save_profile(&mut self, index: Option<usize>, profile: Profile) -> io::Result<()> {
         let profile = profile.validated()?;
         let mut next = self.state.clone();
-        if next
-            .profiles
-            .iter()
-            .enumerate()
-            .any(|(i, old)| Some(i) != index && old.name.eq_ignore_ascii_case(&profile.name))
-        {
+        if self.has_profile_name(index, &profile.name) {
             return Err(invalid("已有同名配置"));
         }
         if let Some(index) = index {
@@ -229,6 +228,42 @@ impl App {
             next.profiles.push(profile);
         }
         self.save(next)
+    }
+
+    pub fn duplicate_profile(&mut self, index: usize) -> io::Result<usize> {
+        let mut profile = self
+            .profiles()
+            .get(index)
+            .ok_or_else(|| invalid("找不到配置"))?
+            .clone();
+        let mut number = 1;
+        loop {
+            let suffix = if number == 1 {
+                "（副本）".to_owned()
+            } else {
+                format!("（副本 {number}）")
+            };
+            // Reserve enough characters for the suffix, even when the original name is full.
+            let prefix: String = profile
+                .name
+                .chars()
+                .take(MAX_PROFILE_NAME_LENGTH - suffix.chars().count())
+                .collect();
+            let name = format!("{}{suffix}", prefix.trim_end());
+            if !self.has_profile_name(None, &name) {
+                profile.name = name;
+                let destination = self.profiles().len();
+                self.save_profile(None, profile)?;
+                return Ok(destination);
+            }
+            number += 1;
+        }
+    }
+
+    fn has_profile_name(&self, except: Option<usize>, name: &str) -> bool {
+        self.profiles().iter().enumerate().any(|(index, profile)| {
+            Some(index) != except && profile.name.eq_ignore_ascii_case(name)
+        })
     }
 
     pub fn delete_profile(&mut self, index: usize) -> io::Result<()> {
