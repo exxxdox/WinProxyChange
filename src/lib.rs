@@ -126,7 +126,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
     pub flags: u32,
     pub server: String,
@@ -134,7 +134,7 @@ pub struct Settings {
     pub env: [Option<EnvValue>; 3],
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnvValue {
     pub expandable: bool,
     pub bytes: Vec<u8>,
@@ -153,7 +153,7 @@ impl EnvValue {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope {
     System,
     Environment,
@@ -173,48 +173,17 @@ impl Scope {
 pub trait Backend {
     // Unselected fields retain their defaults and their settings stores are left unread.
     fn read(&self, scope: Scope) -> io::Result<Settings>;
-    fn write(&mut self, scope: Scope, settings: &Settings) -> io::Result<()>;
+    fn write(&mut self, scope: Scope, before: &Settings, target: &Settings) -> io::Result<()>;
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct State {
     profiles: Vec<Profile>,
-    baseline: Option<Settings>,
-    baseline_scope: Option<Scope>,
     active_system: Option<String>,
     active_environment: Option<String>,
     #[serde(rename = "active", skip_serializing)]
     legacy_active: Option<String>,
     pending: bool,
-}
-
-impl State {
-    fn backed_up_scope(&self) -> Option<Scope> {
-        // Earlier versions always captured both stores and did not record a scope.
-        self.baseline
-            .as_ref()
-            .map(|_| self.baseline_scope.unwrap_or(Scope::Both))
-    }
-
-    fn remember(&mut self, scope: Scope, before: &Settings) {
-        let previous_scope = self.backed_up_scope();
-        let baseline = self.baseline.get_or_insert_with(Settings::default);
-
-        // Each store gets its own first-use snapshot, even when first applied at different times.
-        if scope.includes_system() && !previous_scope.is_some_and(Scope::includes_system) {
-            baseline.flags = before.flags;
-            baseline.server.clone_from(&before.server);
-            baseline.bypass.clone_from(&before.bypass);
-        }
-        if scope.includes_environment() && !previous_scope.is_some_and(Scope::includes_environment)
-        {
-            baseline.env.clone_from(&before.env);
-        }
-        self.baseline_scope = Some(match previous_scope {
-            Some(previous) if previous != scope => Scope::Both,
-            _ => scope,
-        });
-    }
 }
 
 pub struct App {
@@ -231,7 +200,7 @@ impl App {
             .create(true)
             .truncate(false)
             .open(dir.join("app.lock"))?;
-        // Only one instance may change system settings or commit their recovery snapshot.
+        // Only one instance may change system settings or write the transaction state.
         lock.try_lock().map_err(|error| {
             io::Error::other(format!("无法锁定配置目录，请关闭其他实例。{error}"))
         })?;
@@ -262,10 +231,6 @@ impl App {
 
     pub fn active_environment(&self) -> Option<&str> {
         self.state.active_environment.as_deref()
-    }
-
-    pub fn can_reset(&self) -> bool {
-        self.state.baseline.is_some()
     }
 
     pub fn needs_recovery(&self) -> bool {
@@ -361,18 +326,20 @@ impl App {
     }
 
     pub fn reset(&mut self, backend: &mut impl Backend) -> io::Result<()> {
-        let (Some(mut target), Some(scope)) =
-            (self.state.baseline.clone(), self.state.backed_up_scope())
-        else {
-            return Ok(());
-        };
-        let before = backend.read(scope)?;
-        // Restore only the connection flags the application can change.
-        let managed_flags = DIRECT | MANUAL_PROXY;
-        target.flags = (before.flags & !managed_flags) | (target.flags & managed_flags);
-        self.change(backend, scope, &before, &target, |next| {
-            next.baseline = None;
-            next.baseline_scope = None;
+        let before = backend.read(Scope::Both)?;
+        let mut target = before.clone();
+        if target.flags & MANUAL_PROXY != 0 {
+            target.flags &= !MANUAL_PROXY;
+            // A connection configured only for manual proxy needs a direct connection mode.
+            if target.flags == 0 {
+                target.flags = DIRECT;
+            }
+        }
+        let [http, https, _] = &mut target.env;
+        *http = None;
+        *https = None;
+
+        self.change(backend, Scope::Both, &before, &target, |next| {
             next.active_system = None;
             next.active_environment = None;
         })
@@ -388,17 +355,20 @@ impl App {
     ) -> io::Result<()> {
         let previous = self.state.clone();
         let mut recovery = previous.clone();
-        recovery.remember(scope, before);
         recovery.pending = true;
 
-        // Persist the selected stores' recovery snapshots before any Windows writes.
+        // Record an interrupted update across restarts without storing old credentials.
         let mut next = recovery.clone();
         next.pending = false;
         finish(&mut next);
         self.save(recovery)?;
 
-        if let Err(error) = write_checked(backend, scope, target).and_then(|()| self.save(next)) {
-            return match write_checked(backend, scope, before).and_then(|()| self.save(previous)) {
+        if let Err(error) =
+            write_checked(backend, scope, before, target).and_then(|()| self.save(next))
+        {
+            return match write_checked(backend, scope, target, before)
+                .and_then(|()| self.save(previous))
+            {
                 Ok(()) => Err(io::Error::other(format!("更新失败，已回滚。{error}"))),
                 Err(rollback) => Err(io::Error::other(format!(
                     "更新和回滚失败，请重试重置。{error} / {rollback}"
@@ -420,14 +390,25 @@ impl App {
     }
 }
 
-fn write_checked(backend: &mut impl Backend, scope: Scope, target: &Settings) -> io::Result<()> {
-    backend.write(scope, target)?;
+fn write_checked(
+    backend: &mut impl Backend,
+    scope: Scope,
+    before: &Settings,
+    target: &Settings,
+) -> io::Result<()> {
+    backend.write(scope, before, target)?;
     let actual = backend.read(scope)?;
     let system_matches = !scope.includes_system()
-        || (actual.flags == target.flags
-            && actual.server == target.server
-            && actual.bypass == target.bypass);
-    let environment_matches = !scope.includes_environment() || actual.env == target.env;
+        || ((before.flags == target.flags || actual.flags == target.flags)
+            && (before.server == target.server || actual.server == target.server)
+            && (before.bypass == target.bypass || actual.bypass == target.bypass));
+    let environment_matches = !scope.includes_environment()
+        || before
+            .env
+            .iter()
+            .zip(&target.env)
+            .zip(&actual.env)
+            .all(|((old, expected), observed)| old == expected || observed == expected);
     if !system_matches || !environment_matches {
         return Err(io::Error::other("Windows 设置读回与写入值不一致"));
     }

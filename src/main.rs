@@ -137,7 +137,11 @@ mod desktop {
             let mut app = app.borrow_mut();
             let result = app.reset(&mut Windows);
             refresh(&ui, &app);
-            report(&ui, result, "已恢复各范围首次应用前的设置。");
+            report(
+                &ui,
+                result,
+                "已关闭手动代理并删除用户级 HTTP_PROXY 和 HTTPS_PROXY。",
+            );
         });
     }
 
@@ -150,7 +154,6 @@ mod desktop {
         );
         ui.set_active_system(app.active_system().unwrap_or_default().into());
         ui.set_active_environment(app.active_environment().unwrap_or_default().into());
-        ui.set_can_reset(app.can_reset());
         ui.set_needs_recovery(app.needs_recovery());
     }
 

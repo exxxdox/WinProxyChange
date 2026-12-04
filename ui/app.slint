@@ -36,7 +36,6 @@ export component ProxyWindow inherits Window {
     in property <int> selected: -1;
     in property <string> active-system;
     in property <string> active-environment;
-    in property <bool> can-reset;
     in property <bool> needs-recovery;
     in property <bool> ready;
     in property <string> message;
@@ -104,7 +103,7 @@ export component ProxyWindow inherits Window {
                     alignment: center;
                     Button {
                         text: "重置系统设置";
-                        enabled: root.ready && root.can-reset;
+                        enabled: root.ready;
                         clicked => { root.reset-settings(); }
                     }
                 }

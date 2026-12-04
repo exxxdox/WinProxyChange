@@ -39,13 +39,13 @@ impl Backend for Windows {
         Ok(settings)
     }
 
-    fn write(&mut self, scope: Scope, settings: &Settings) -> io::Result<()> {
+    fn write(&mut self, scope: Scope, before: &Settings, target: &Settings) -> io::Result<()> {
         if scope.includes_system() {
             ensure_user_scope()?;
-            write_wininet(settings)?;
+            write_wininet(before, target)?;
         }
         if scope.includes_environment() {
-            write_env(&settings.env)?;
+            write_env(&before.env, &target.env)?;
         }
         Ok(())
     }
@@ -65,7 +65,7 @@ fn ensure_user_scope() -> io::Result<()> {
     }
 }
 
-fn option_list(options: &mut [INTERNET_PER_CONN_OPTIONW; 3]) -> INTERNET_PER_CONN_OPTION_LISTW {
+fn option_list(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> INTERNET_PER_CONN_OPTION_LISTW {
     INTERNET_PER_CONN_OPTION_LISTW {
         dwSize: size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
         // A null connection targets the default LAN proxy for the current user.
@@ -134,14 +134,14 @@ unsafe fn take_wininet_string(value: *mut u16) -> io::Result<String> {
     }
 }
 
-fn write_wininet(settings: &Settings) -> io::Result<()> {
-    let mut server = wide(&settings.server);
-    let mut bypass = wide(&settings.bypass);
-    let mut options = [
+fn write_wininet(before: &Settings, target: &Settings) -> io::Result<()> {
+    let mut server = wide(&target.server);
+    let mut bypass = wide(&target.bypass);
+    let options = [
         INTERNET_PER_CONN_OPTIONW {
             dwOption: INTERNET_PER_CONN_FLAGS,
             Value: INTERNET_PER_CONN_OPTIONW_0 {
-                dwValue: settings.flags,
+                dwValue: target.flags,
             },
         },
         INTERNET_PER_CONN_OPTIONW {
@@ -157,6 +157,20 @@ fn write_wininet(settings: &Settings) -> io::Result<()> {
             },
         },
     ];
+    // Only write options changed by the operation, so reset cannot reapply the stored endpoint.
+    let changed = [
+        before.flags != target.flags,
+        before.server != target.server,
+        before.bypass != target.bypass,
+    ];
+    let mut options: Vec<_> = options
+        .into_iter()
+        .zip(changed)
+        .filter_map(|(option, changed)| changed.then_some(option))
+        .collect();
+    if options.is_empty() {
+        return Ok(());
+    }
     let mut list = option_list(&mut options);
     // The list and pointed-to UTF-16 buffers remain live for the synchronous API call.
     let success = unsafe {
@@ -217,12 +231,19 @@ fn read_env_values(key: &RegKey) -> io::Result<[Option<EnvValue>; 3]> {
     Ok(values)
 }
 
-fn write_env(values: &[Option<EnvValue>; 3]) -> io::Result<()> {
+fn write_env(before: &[Option<EnvValue>; 3], values: &[Option<EnvValue>; 3]) -> io::Result<()> {
+    if before == values {
+        return Ok(());
+    }
     let user = RegKey::predef(HKEY_CURRENT_USER);
     let key = match user.open_subkey_with_flags("Environment", KEY_SET_VALUE) {
         Ok(key) => key,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if values.iter().all(Option::is_none) {
+            if !before
+                .iter()
+                .zip(values)
+                .any(|(old, value)| old != value && value.is_some())
+            {
                 return Ok(());
             }
             user.create_subkey_with_flags("Environment", KEY_SET_VALUE)?
@@ -230,7 +251,7 @@ fn write_env(values: &[Option<EnvValue>; 3]) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     };
-    write_env_values(&key, values)?;
+    write_env_values(&key, before, values)?;
 
     // Each top-level window gets its own timeout, so broadcast away from the UI thread.
     std::thread::spawn(|| {
@@ -251,8 +272,16 @@ fn write_env(values: &[Option<EnvValue>; 3]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_env_values(key: &RegKey, values: &[Option<EnvValue>; 3]) -> io::Result<()> {
-    for (name, value) in ENV_NAMES.into_iter().zip(values) {
+fn write_env_values(
+    key: &RegKey,
+    before: &[Option<EnvValue>; 3],
+    values: &[Option<EnvValue>; 3],
+) -> io::Result<()> {
+    // An unmodified entry (such as NO_PROXY during reset) is never written to the registry.
+    for ((name, value), old) in ENV_NAMES.into_iter().zip(values).zip(before) {
+        if old == value {
+            continue;
+        }
         if let Some(value) = value {
             let vtype = if value.expandable {
                 REG_EXPAND_SZ
@@ -290,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_variables_round_trip_in_a_temporary_registry_key() {
+    fn proxy_variables_round_trip_and_selective_deletion_in_a_temporary_registry_key() {
         let user = RegKey::predef(HKEY_CURRENT_USER);
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -304,16 +333,27 @@ mod tests {
         let result = (|| -> io::Result<_> {
             let mut expanded = EnvValue::string("%USERPROFILE%");
             expanded.expandable = true;
-            let first = [Some(expanded), Some(EnvValue::string("")), None];
-            write_env_values(&key, &first)?;
+            let first = [
+                Some(expanded),
+                Some(EnvValue::string("")),
+                Some(EnvValue::string("localhost")),
+            ];
+            write_env_values(&key, &[None, None, None], &first)?;
             let stored = read_env_values(&key)?;
-            write_env_values(&key, &[None, None, None])?;
+            // Simulate another program changing NO_PROXY after the operation read its snapshot.
+            let mut external = first.clone();
+            external[2] = Some(EnvValue::string("external.test"));
+            write_env_values(&key, &first, &external)?;
+            write_env_values(&key, &first, &[None, None, first[2].clone()])?;
             Ok((first, stored, read_env_values(&key)?))
         })();
         drop(key);
         user.delete_subkey(&path).unwrap();
         let (first, stored, cleared) = result.unwrap();
         assert_eq!(stored, first);
-        assert_eq!(cleared, [None, None, None]);
+        assert_eq!(
+            cleared,
+            [None, None, Some(EnvValue::string("external.test"))]
+        );
     }
 }
