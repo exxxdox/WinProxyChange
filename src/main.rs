@@ -35,7 +35,7 @@ mod desktop {
     }
 
     fn open_app(home: &Path) -> io::Result<App> {
-        App::open(&home.join(".config").join("WinProxyChange"))
+        App::open(&home.join(".config").join("win-proxy-change"))
     }
 
     fn bind(ui: &ProxyWindow, app: App) -> Timer {
@@ -210,14 +210,21 @@ mod desktop {
         #[test]
         fn stores_profiles_and_lock_under_dot_config_in_the_user_home() {
             let home = tempdir().unwrap();
+            let old_dir = home.path().join(".config").join("WinProxyChange");
+            std::fs::create_dir_all(&old_dir).unwrap();
+            let old_state = old_dir.join("state.json");
+            std::fs::write(&old_state, "old state").unwrap();
+
             let mut app = open_app(home.path()).unwrap();
+            assert!(app.profiles().is_empty());
             let profile = Profile::parse("Example", "localhost", "8080", "", "").unwrap();
             app.save_profile(None, profile).unwrap();
             drop(app);
 
-            let config = home.path().join(".config").join("WinProxyChange");
+            let config = home.path().join(".config").join("win-proxy-change");
             assert!(config.join("state.json").is_file());
             assert!(config.join("app.lock").is_file());
+            assert_eq!(std::fs::read_to_string(old_state).unwrap(), "old state");
             assert_eq!(open_app(home.path()).unwrap().profiles()[0].name, "Example");
         }
     }

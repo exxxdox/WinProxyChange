@@ -23,7 +23,7 @@ mise run build
 4. 选中已保存的配置，点击「复制配置」。应用会保存并选中新副本，名称自动避开重名。
 5. 点击「重置系统设置」，关闭 Windows 手动代理并删除当前用户的 `HTTP_PROXY` 和 `HTTPS_PROXY`。按钮可随时使用，`NO_PROXY`、Windows 代理地址、端口、绕过列表、PAC、WPAD 和已保存的配置会保留。
 
-配置和应用记录位于 `~/.config/WinProxyChange/state.json`，其中 `~` 是当前 Windows 用户的主目录。应用启动时读取配置，点击切换或重置才会修改系统设置。切换后，已打开的终端和部分应用可能需要重启。
+配置和应用记录位于 `~/.config/win-proxy-change/state.json`，其中 `~` 是当前 Windows 用户的主目录。应用启动时读取配置，点击切换或重置才会修改系统设置。切换后，已打开的终端和部分应用可能需要重启。
 
 ## 其他代理覆盖点
 
