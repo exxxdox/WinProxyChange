@@ -10,7 +10,7 @@ mod windows;
 
 #[cfg(windows)]
 mod desktop {
-    use std::{cell::RefCell, io, path::PathBuf, rc::Rc};
+    use std::{cell::RefCell, io, path::Path, rc::Rc};
 
     use slint::{ComponentHandle, StandardListViewItem, VecModel};
     use win_proxy_change::{App, Profile, Scope};
@@ -21,18 +21,18 @@ mod desktop {
 
     pub fn run() -> Result<(), slint::PlatformError> {
         let ui = ProxyWindow::new()?;
-        match open_app() {
+        let app = std::env::home_dir()
+            .ok_or_else(|| io::Error::other("找不到用户主目录"))
+            .and_then(|home| open_app(&home));
+        match app {
             Ok(app) => bind(&ui, app),
             Err(error) => report(&ui, Err(error), ""),
         }
         ui.run()
     }
 
-    fn open_app() -> io::Result<App> {
-        let parent = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("找不到 LOCALAPPDATA"))?;
-        App::open(&parent.join("WinProxyChange"))
+    fn open_app(home: &Path) -> io::Result<App> {
+        App::open(&home.join(".config").join("WinProxyChange"))
     }
 
     fn bind(ui: &ProxyWindow, app: App) {
@@ -179,6 +179,26 @@ mod desktop {
                 .err()
                 .map_or_else(|| success.into(), |error| error.to_string().into()),
         );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tempfile::tempdir;
+
+        #[test]
+        fn stores_profiles_and_lock_under_dot_config_in_the_user_home() {
+            let home = tempdir().unwrap();
+            let mut app = open_app(home.path()).unwrap();
+            let profile = Profile::parse("Example", "localhost", "8080", "", "").unwrap();
+            app.save_profile(None, profile).unwrap();
+            drop(app);
+
+            let config = home.path().join(".config").join("WinProxyChange");
+            assert!(config.join("state.json").is_file());
+            assert!(config.join("app.lock").is_file());
+            assert_eq!(open_app(home.path()).unwrap().profiles()[0].name, "Example");
+        }
     }
 }
 
