@@ -104,6 +104,8 @@ export enum ApplyScope { system, environment, both }
 
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
+    // Winit reads the window icon from Slint's embedded image at startup.
+    icon: @image-url("app-icon.png");
     min-width: 760px;
     min-height: 640px;
     preferred-width: 940px;

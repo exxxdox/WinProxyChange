@@ -17,4 +17,5 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet", "Win32
 winreg = "0.56"
 
 [target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 slint-build = "=1.19.1"
