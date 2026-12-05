@@ -7,7 +7,7 @@ WinProxyChange 是一个 Windows 桌面应用，可保存多套 HTTP 代理配�
 使用 mise 管理 Rust。Windows 还需要 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。
 
 ```powershell
-mise install
+mise install --locked
 mise run run
 mise run test
 mise run build
@@ -17,7 +17,7 @@ mise run build
 
 ## 发布 Windows 版本
 
-将要发布的提交推送到 `main`，再为该提交推送一个以 `v` 开头的标签，例如 `v0.1.0`。GitHub Actions 会检查标签指向的提交是否在 `main` 历史中。构建成功后，对应的 GitHub Release 会提供 `win-proxy-change.exe` 下载。
+将要发布的提交推送到 `main`，再为该提交推送一个以 `v` 开头的标签，例如 `v0.1.0`。GitHub Actions 会检查标签指向的提交是否在 `main` 历史中，然后在 Windows x64 上按 `mise.lock` 安装工具链，并用与本地相同的 `mise run test` 和 `mise run build` 完成测试与构建。两步都成功后，对应的 GitHub Release 会提供 `win-proxy-change.exe` 下载。
 
 ## 使用
 
