@@ -399,6 +399,8 @@ export component ProxyWindow inherits Window {
                             : root.notification-error != "" ? "\n" + root.notification-error : "");
                     color: root.has-error ? #902d39
                         : root.recovery-message != "" || root.dirty ? #744914 : #3b4c73;
+                    // Reserve the second line so the notification cannot resize the form.
+                    min-height: 42px;
                     wrap: word-wrap;
                     vertical-alignment: center;
                 }
