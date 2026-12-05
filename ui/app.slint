@@ -8,15 +8,64 @@ component Field inherits VerticalLayout {
     spacing: 6px;
     Text {
         text: root.label;
-        color: #344956;
+        color: #38445d;
         font-size: 13px;
         font-weight: 600;
     }
     editor := LineEdit {
-        min-height: 34px;
+        min-height: 36px;
         placeholder-text: root.example;
         accessible-label: root.label;
         edited => { root.edited(); }
+    }
+}
+
+component StatusCard inherits Rectangle {
+    in property <string> label;
+    in property <string> status;
+    in property <string> reset-label;
+    in property <bool> reset-enabled;
+    callback reset;
+
+    // Status changes can wrap the text without shifting either card.
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 14px;
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            color: #cad5f7;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.status;
+                color: #ffffff;
+                font-size: 16px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                min-height: 42px;
+                max-height: 42px;
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.reset-label;
+                    enabled: root.reset-enabled;
+                    clicked => { root.reset(); }
+                }
+            }
+        }
     }
 }
 
@@ -24,13 +73,13 @@ export enum ApplyScope { system, environment, both }
 
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
-    min-width: 730px;
-    min-height: 570px;
-    preferred-width: 860px;
-    preferred-height: 610px;
+    min-width: 760px;
+    min-height: 640px;
+    preferred-width: 940px;
+    preferred-height: 680px;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
-    background: #edf3f4;
+    background: #f1f4fa;
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
@@ -65,6 +114,7 @@ export component ProxyWindow inherits Window {
         ? "系统代理和环境变量更新未完成，请重置"
         : root.system-needs-recovery ? "系统代理更新未完成，请重置系统代理"
         : root.environment-needs-recovery ? "环境变量更新未完成，请重置环境变量" : "";
+    private property <bool> has-error: root.message-error || root.notification-error != "";
 
     changed selected => {
         if root.selected < 0 {
@@ -76,57 +126,51 @@ export component ProxyWindow inherits Window {
 
     VerticalLayout {
         padding: 24px;
-        spacing: 16px;
+        padding-top: 20px;
+        padding-bottom: 20px;
+        spacing: 12px;
 
-        Rectangle {
-            background: #123a43;
-            border-radius: 12px;
-            height: 86px;
-            HorizontalLayout {
-                padding-left: 22px;
-                padding-right: 22px;
-                spacing: 16px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 5px;
-                    Text {
-                        text: "Windows 代理切换";
-                        font-size: 26px;
-                        font-weight: 700;
-                        color: #ffffff;
-                    }
-                    Text {
-                        text: "系统代理 · " + root.system-status;
-                        color: #c1e2df;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: "环境变量 · " + root.environment-status;
-                        color: #c1e2df;
-                        overflow: elide;
-                    }
+        HorizontalLayout {
+            spacing: 14px;
+            Rectangle {
+                width: 5px;
+                border-radius: 2.5px;
+                background: #4c5bd6;
+            }
+            Text {
+                text: "Windows 代理切换";
+                color: #182443;
+                font-size: 30px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "重置全部";
+                    enabled: root.can-change-settings;
+                    clicked => { root.reset-settings(ApplyScope.both); }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Button {
-                            text: "重置系统代理";
-                            enabled: root.can-change-settings;
-                            clicked => { root.reset-settings(ApplyScope.system); }
-                        }
-                        Button {
-                            text: "重置环境变量";
-                            enabled: root.can-change-settings;
-                            clicked => { root.reset-settings(ApplyScope.environment); }
-                        }
-                        Button {
-                            text: "重置全部";
-                            enabled: root.can-change-settings;
-                            clicked => { root.reset-settings(ApplyScope.both); }
-                        }
-                    }
-                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            StatusCard {
+                background: @linear-gradient(120deg, #1d294d, #293d76);
+                label: "系统代理";
+                status: root.system-status;
+                reset-label: "重置系统代理";
+                reset-enabled: root.can-change-settings;
+                reset => { root.reset-settings(ApplyScope.system); }
+            }
+            StatusCard {
+                background: @linear-gradient(120deg, #28335c, #3b4382);
+                label: "环境变量";
+                status: root.environment-status;
+                reset-label: "重置环境变量";
+                reset-enabled: root.can-change-settings;
+                reset => { root.reset-settings(ApplyScope.environment); }
             }
         }
 
@@ -134,13 +178,13 @@ export component ProxyWindow inherits Window {
             spacing: 14px;
             vertical-stretch: 1;
             Rectangle {
-                width: 220px;
-                background: #ffffff;
-                border-radius: 12px;
+                width: 208px;
+                background: #e9eef9;
+                border-radius: 14px;
                 border-width: 1px;
-                border-color: #dbe6e8;
+                border-color: #dbe2f1;
                 VerticalLayout {
-                    padding: 14px;
+                    padding: 16px;
                     spacing: 10px;
                     HorizontalLayout {
                         spacing: 6px;
@@ -148,19 +192,18 @@ export component ProxyWindow inherits Window {
                             text: "代理配置";
                             font-size: 16px;
                             font-weight: 700;
-                            color: #183a44;
+                            color: #202e51;
                             vertical-alignment: center;
                         }
                         Button {
-                            width: 62px;
-                            text: "新建";
+                            text: "＋ 新建";
                             enabled: root.ready && !root.dirty;
                             clicked => { root.select-profile(-1); }
                         }
                     }
                     if root.profiles.length == 0 : Text {
                         text: "暂无已保存的配置";
-                        color: #50636e;
+                        color: #4f5d7a;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         vertical-stretch: 1;
@@ -186,17 +229,19 @@ export component ProxyWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 background: #ffffff;
-                border-radius: 12px;
+                border-radius: 14px;
                 border-width: 1px;
-                border-color: #dbe6e8;
+                border-color: #dbe2f1;
                 VerticalLayout {
-                    padding: 18px;
-                    spacing: 11px;
+                    padding: 20px;
+                    padding-top: 18px;
+                    padding-bottom: 18px;
+                    spacing: 9px;
                     Text {
                         text: root.selected < 0 ? "新建配置" : "编辑配置";
-                        font-size: 18px;
+                        font-size: 21px;
                         font-weight: 700;
-                        color: #183a44;
+                        color: #202e51;
                     }
 
                     name-field := Field {
@@ -221,15 +266,19 @@ export component ProxyWindow inherits Window {
                             edited => { root.dirty = true; }
                         }
                     }
-                    win-field := Field {
-                        label: "Windows 不使用代理的条目（分号分隔）";
-                        example: "*.example.test;<local>";
-                        edited => { root.dirty = true; }
-                    }
-                    env-field := Field {
-                        label: "NO_PROXY（逗号分隔）";
-                        example: "localhost,127.0.0.1,.example.test";
-                        edited => { root.dirty = true; }
+                    // Pair the two bypass lists so the apply row fits in a short window.
+                    HorizontalLayout {
+                        spacing: 12px;
+                        win-field := Field {
+                            label: "Windows 绕过列表（分号分隔）";
+                            example: "*.example.test;<local>";
+                            edited => { root.dirty = true; }
+                        }
+                        env-field := Field {
+                            label: "NO_PROXY（逗号分隔）";
+                            example: "localhost,127.0.0.1";
+                            edited => { root.dirty = true; }
+                        }
                     }
 
                     Rectangle { vertical-stretch: 1; }
@@ -253,15 +302,24 @@ export component ProxyWindow inherits Window {
                         }
                         Button {
                             text: "保存";
+                            primary: root.dirty;
                             enabled: root.ready && root.dirty;
                             clicked => { root.save-profile(); }
                         }
                     }
 
-                    // A separate apply row keeps all actions within the minimum window width.
+                    Rectangle { height: 1px; background: #e3e8f2; }
+                    // Keep live settings actions apart from actions on saved profiles.
                     HorizontalLayout {
                         spacing: 8px;
-                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: "应用范围";
+                            color: #4f5d7a;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
                         Button {
                             text: "仅系统代理";
                             enabled: root.can-apply && !root.system-needs-recovery;
@@ -283,16 +341,32 @@ export component ProxyWindow inherits Window {
             }
         }
 
-        Text {
-            min-height: 30px;
-            text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
-                + (root.dirty && !root.message-error ? "编辑尚未保存"
-                    : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
-                + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
-                    : root.notification-error != "" ? "\n" + root.notification-error : "");
-            color: root.message-error || root.notification-error != "" ? #a32929 : #395561;
-            wrap: word-wrap;
-            vertical-alignment: center;
+        Rectangle {
+            background: root.has-error ? #fff0ef
+                : root.recovery-message != "" || root.dirty ? #fff4dc : #e8eefb;
+            border-radius: 9px;
+            HorizontalLayout {
+                padding: 9px;
+                padding-left: 12px;
+                spacing: 10px;
+                Rectangle {
+                    width: 3px;
+                    border-radius: 1.5px;
+                    background: root.has-error ? #be4251
+                        : root.recovery-message != "" || root.dirty ? #a36612 : #4c5bd6;
+                }
+                Text {
+                    text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
+                        + (root.dirty && !root.message-error ? "编辑尚未保存"
+                            : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
+                        + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
+                            : root.notification-error != "" ? "\n" + root.notification-error : "");
+                    color: root.has-error ? #902d39
+                        : root.recovery-message != "" || root.dirty ? #744914 : #3b4c73;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
         }
     }
 }
