@@ -1,4 +1,10 @@
-import { Button, LineEdit, StandardListView } from "std-widgets.slint";
+import { Button, LineEdit, StandardListView, TextEdit } from "std-widgets.slint";
+
+component FieldLabel inherits Text {
+    color: #38445d;
+    font-size: 13px;
+    font-weight: 600;
+}
 
 component Field inherits VerticalLayout {
     in property <string> label;
@@ -6,17 +12,42 @@ component Field inherits VerticalLayout {
     in-out property <string> value <=> editor.text;
     callback edited;
     spacing: 6px;
-    Text {
+    FieldLabel {
         text: root.label;
-        color: #38445d;
-        font-size: 13px;
-        font-weight: 600;
     }
     editor := LineEdit {
         min-height: 36px;
         placeholder-text: root.example;
         accessible-label: root.label;
         edited => { root.edited(); }
+    }
+}
+
+component BypassField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> example;
+    in-out property <string> value <=> editor.text;
+    callback edited;
+
+    spacing: 6px;
+    FieldLabel { text: root.label; }
+    editor := TextEdit {
+        height: 62px;
+        wrap: char-wrap;
+        placeholder-text: root.example;
+        accessible-label: root.label;
+
+        // TextEdit wraps and scrolls visually, while bypass lists store one logical line.
+        key-pressed(event) => {
+            if event.text == Key.Return { return accept; }
+            return reject;
+        }
+        edited(text) => {
+            let single-line = text.replace-all("\u{d}\n", " ").replace-all("\u{d}", " ").replace-all("\n", " ")
+                .replace-all("\u{0085}", " ").replace-all("\u{2028}", " ").replace-all("\u{2029}", " ");
+            if single-line != text { root.value = single-line; }
+            root.edited();
+        }
     }
 }
 
@@ -234,9 +265,10 @@ export component ProxyWindow inherits Window {
                 border-color: #dbe2f1;
                 VerticalLayout {
                     padding: 20px;
-                    padding-top: 18px;
-                    padding-bottom: 18px;
-                    spacing: 9px;
+                    // Keep the taller bypass editors and recovery message visible at minimum height.
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 7px;
                     Text {
                         text: root.selected < 0 ? "新建配置" : "编辑配置";
                         font-size: 21px;
@@ -269,12 +301,12 @@ export component ProxyWindow inherits Window {
                     // Pair the two bypass lists so the apply row fits in a short window.
                     HorizontalLayout {
                         spacing: 12px;
-                        win-field := Field {
+                        win-field := BypassField {
                             label: "Windows 绕过列表（分号分隔）";
                             example: "*.example.test;<local>";
                             edited => { root.dirty = true; }
                         }
-                        env-field := Field {
+                        env-field := BypassField {
                             label: "NO_PROXY（逗号分隔）";
                             example: "localhost,127.0.0.1";
                             edited => { root.dirty = true; }
