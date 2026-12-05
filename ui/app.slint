@@ -183,6 +183,7 @@ export component ProxyWindow inherits Window {
     callback select-profile(int);
     callback discard-profile;
     callback save-profile;
+    callback move-profile(int, int);
     callback duplicate-profile;
     callback delete-profile;
     callback apply-profile(ApplyScope);
@@ -314,19 +315,83 @@ export component ProxyWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    profile-list := StandardListView {
+                    Rectangle {
                         visible: root.profiles.length > 0;
-                        model: root.profiles;
-                        enabled: root.ready && !root.dirty;
-                        accessible-label: "已保存的代理配置";
-                        current-item-changed(index) => {
-                            if index == root.selected { return; }
-                            if root.dirty {
-                                self.current-item = root.selected;
-                            } else {
-                                root.select-profile(index);
+                        vertical-stretch: 1;
+                        clip: true;
+                        profile-list := StandardListView {
+                            width: parent.width;
+                            height: parent.height;
+                            model: root.profiles;
+                            enabled: root.ready && !root.dirty;
+                            accessible-label: "已保存的代理配置";
+                            property <int> drag-from: -1;
+                            property <int> drag-target: -1;
+                            property <length> drag-start-y;
+                            property <bool> dragging;
+                            property <length> row-height: root.profiles.length > 0
+                                ? self.content-height / root.profiles.length : 0px;
+
+                            pure function drop-index(position: Point) -> int {
+                                if self.row-height <= 0px || position.x < 0px || position.x >= self.visible-width
+                                    || position.y < 0px || position.y >= self.visible-height {
+                                    return -1;
+                                }
+                                let index = floor((position.y - self.content-y) / self.row-height);
+                                return index >= 0 && index < root.profiles.length ? index : -1;
+                            }
+
+                            current-item-changed(index) => {
+                                if index == root.selected { return; }
+                                // The native row emits clicked before pointer up when dropped back on itself.
+                                if !self.enabled || self.dragging {
+                                    self.current-item = root.selected;
+                                } else {
+                                    root.select-profile(index);
+                                }
+                            }
+
+                            item-pointer-event(index, event, position) => {
+                                // Keep the standard row in place while it holds pointer capture.
+                                if !self.enabled || event.kind == PointerEventKind.cancel {
+                                    self.drag-from = -1;
+                                    self.drag-target = -1;
+                                    self.dragging = false;
+                                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    self.drag-from = index;
+                                    self.drag-start-y = position.y;
+                                    self.dragging = false;
+                                } else if event.kind == PointerEventKind.move && self.drag-from >= 0 {
+                                    self.dragging = self.dragging || abs(position.y - self.drag-start-y) >= 5px;
+                                    self.drag-target = self.dragging ? self.drop-index(position) : -1;
+                                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                    let from = self.drag-from;
+                                    let to = self.dragging ? self.drop-index(position) : -1;
+                                    self.drag-from = -1;
+                                    self.drag-target = -1;
+                                    self.dragging = false;
+                                    if from >= 0 && to >= 0 && from != to {
+                                        root.move-profile(from, to);
+                                    }
+                                }
                             }
                         }
+                        Rectangle {
+                            visible: profile-list.drag-target >= 0 && profile-list.drag-target != profile-list.drag-from;
+                            x: 2px;
+                            y: max(0px, min(parent.height - self.height, profile-list.content-y
+                                + profile-list.row-height * (profile-list.drag-target
+                                    + (profile-list.drag-target > profile-list.drag-from ? 1 : 0))));
+                            width: parent.width - 16px;
+                            height: 2px;
+                            border-radius: 1px;
+                            background: Theme.info-ink;
+                        }
+                    }
+                    if root.profiles.length > 1 : Text {
+                        text: "上下拖动配置可排序";
+                        font-size: 12px;
+                        color: Theme.muted;
                     }
                 }
             }

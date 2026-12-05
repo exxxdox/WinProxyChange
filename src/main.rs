@@ -176,6 +176,29 @@ mod desktop {
 
         let weak = ui.as_weak();
         let state = app.clone();
+        ui.on_move_profile(move |from, to| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_dirty() {
+                return;
+            }
+            let mut app = state.borrow_mut();
+            let result = app.move_profile(from as usize, to as usize);
+            if result.is_ok() {
+                // Preserve the exact row, including older state files with duplicate names.
+                let selected = match ui.get_selected() {
+                    selected if selected == from => to,
+                    selected if from < selected && selected <= to => selected - 1,
+                    selected if to <= selected && selected < from => selected + 1,
+                    selected => selected,
+                };
+                refresh_profiles(&ui, &app);
+                ui.set_selected(selected);
+            }
+            report(&ui, result, "配置顺序已保存。");
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
         ui.on_duplicate_profile(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut app = state.borrow_mut();
@@ -310,14 +333,18 @@ mod desktop {
     }
 
     fn refresh(ui: &ProxyWindow, app: &App) {
+        refresh_profiles(ui, app);
+        refresh_current_status(ui, app);
+        refresh_recovery(ui, app);
+    }
+
+    fn refresh_profiles(ui: &ProxyWindow, app: &App) {
         ui.set_profiles(
             Rc::new(VecModel::from_iter(app.profiles().iter().map(|profile| {
                 StandardListViewItem::from(slint::SharedString::from(profile.name.as_str()))
             })))
             .into(),
         );
-        refresh_current_status(ui, app);
-        refresh_recovery(ui, app);
     }
 
     fn refresh_recovery(ui: &ProxyWindow, app: &App) {
@@ -363,6 +390,43 @@ mod desktop {
         use super::*;
         use std::sync::mpsc;
         use tempfile::tempdir;
+
+        #[test]
+        fn moving_a_selected_profile_keeps_its_form_with_duplicate_saved_names() {
+            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+            use slint::platform::{Platform, WindowAdapter};
+
+            struct TestPlatform;
+            impl Platform for TestPlatform {
+                fn create_window_adapter(
+                    &self,
+                ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                    Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+                }
+            }
+
+            slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+            let dir = tempdir().unwrap();
+            let first = Profile::parse("Proxy", "localhost", "8080", "", "").unwrap();
+            let second = Profile::parse("Proxy", "localhost", "8081", "", "").unwrap();
+            let state = serde_json::json!({ "profiles": [first, second] });
+            std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+            let ui = ProxyWindow::new().unwrap();
+            let app = App::open(dir.path()).unwrap();
+            let _timer = bind(
+                &ui,
+                app,
+                &Rc::new(RefCell::new(EnvironmentNotification::default())),
+            );
+
+            ui.invoke_move_profile(0, 1);
+            assert_eq!(ui.get_selected(), 1);
+            assert_eq!(ui.get_port(), "8080");
+
+            ui.invoke_move_profile(0, 1);
+            assert_eq!(ui.get_selected(), 0);
+            assert_eq!(ui.get_port(), "8080");
+        }
 
         #[test]
         fn notification_stays_pending_reports_failure_and_allows_retry() {

@@ -17,6 +17,108 @@ impl Platform for LayoutPlatform {
 }
 
 #[test]
+fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    let ui = ProxyWindow::new().unwrap();
+    ui.show().unwrap();
+    adapter.set_size(LogicalSize::new(760.0, 640.0));
+    ui.set_ready(true);
+    ui.set_profiles(
+        Rc::new(VecModel::from(
+            ["First", "Second", "Third"]
+                .map(StandardListViewItem::from)
+                .to_vec(),
+        ))
+        .into(),
+    );
+    ui.set_selected(1);
+    let selection = Rc::new(Cell::new(None));
+    let picked = selection.clone();
+    ui.on_select_profile(move |index| picked.set(Some(index)));
+    let moves = Rc::new(Cell::new(None));
+    let dropped = moves.clone();
+    ui.on_move_profile(move |from, to| dropped.set(Some((from, to))));
+
+    let press = |y| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(110.0, y),
+            button: PointerEventButton::Left,
+        });
+    };
+    let hover = |x, y| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    };
+    let release = |x, y| {
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    };
+    ui.window().take_snapshot().unwrap();
+
+    let (first, last) = (325.0, 405.0);
+    press(first);
+    release(110.0, first);
+    assert_eq!(selection.replace(None), Some(0));
+    assert_eq!(moves.get(), None);
+
+    for (start, end, expected) in [(first, last, (0, 2)), (last, first, (2, 0))] {
+        press(start);
+        hover(110.0, end);
+        assert_eq!(moves.get(), None);
+        release(110.0, end);
+        assert_eq!(moves.replace(None), Some(expected));
+        assert_eq!(selection.get(), None);
+    }
+
+    press(last);
+    hover(110.0, first);
+    hover(110.0, last);
+    release(110.0, last);
+    assert_eq!(moves.get(), None);
+    assert_eq!(selection.get(), None);
+
+    press(first);
+    hover(260.0, last);
+    release(260.0, last);
+    assert_eq!(moves.get(), None);
+
+    press(first);
+    hover(110.0, last);
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    release(110.0, last);
+    assert_eq!(moves.get(), None);
+
+    ui.set_dirty(true);
+    press(first);
+    hover(110.0, last);
+    release(110.0, last);
+    assert_eq!(moves.get(), None);
+
+    ui.set_dirty(false);
+    ui.set_profiles(
+        Rc::new(VecModel::from_iter((1..=20).map(|number| {
+            StandardListViewItem::from(format!("Profile {number}").as_str())
+        })))
+        .into(),
+    );
+    ui.window().take_snapshot().unwrap();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(110.0, first),
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    ui.window().take_snapshot().unwrap();
+    press(first);
+    hover(110.0, last);
+    release(110.0, last);
+    assert_eq!(moves.get(), Some((3, 5)));
+}
+
+#[test]
 fn bypass_scrollbars_do_not_cover_wrapped_text() {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();

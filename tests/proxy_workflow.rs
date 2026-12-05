@@ -418,6 +418,52 @@ fn editing_a_saved_profile_replaces_it_without_switching() {
 }
 
 #[test]
+fn moving_profiles_preserves_their_values_and_persists_the_order() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    for (name, port) in [("First", "8080"), ("Second", "8081"), ("Third", "8082")] {
+        app.save_profile(None, profile(name, "localhost", port))
+            .unwrap();
+    }
+
+    app.move_profile(0, 2).unwrap();
+    assert_eq!(app.profiles()[2].name, "First");
+    app.move_profile(1, 0).unwrap();
+    assert!(app.move_profile(0, 3).is_err());
+    assert!(app.move_profile(3, 0).is_err());
+    drop(app);
+
+    let app = App::open(dir.path()).unwrap();
+    let profiles: Vec<_> = app
+        .profiles()
+        .iter()
+        .map(|p| (p.name.as_str(), p.port))
+        .collect();
+    assert_eq!(
+        profiles,
+        [("Third", 8082), ("Second", 8081), ("First", 8080)]
+    );
+}
+
+#[test]
+fn failed_profile_move_leaves_the_previous_order_in_memory() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    app.save_profile(None, profile("First", "localhost", "8080"))
+        .unwrap();
+    app.save_profile(None, profile("Second", "localhost", "8081"))
+        .unwrap();
+    let state_path = dir.path().join("state.json");
+    std::fs::rename(&state_path, dir.path().join("backup.json")).unwrap();
+    std::fs::create_dir(state_path).unwrap();
+
+    app.move_profile(0, 0).unwrap();
+    assert!(app.move_profile(0, 1).is_err());
+    assert_eq!(app.profiles()[0].name, "First");
+    assert_eq!(app.profiles()[1].name, "Second");
+}
+
+#[test]
 fn duplicate_profile_preserves_values_and_leaves_the_applied_profile_unchanged() {
     let dir = tempdir().unwrap();
     let mut app = App::open(dir.path()).unwrap();

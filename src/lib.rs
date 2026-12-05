@@ -389,6 +389,22 @@ impl App {
         }
     }
 
+    pub fn move_profile(&mut self, from: usize, to: usize) -> io::Result<()> {
+        let count = self.profiles().len();
+        if from >= count || to >= count {
+            return Err(invalid("找不到配置"));
+        }
+        if from == to {
+            return Ok(());
+        }
+
+        // Only publish the new order after the existing atomic save succeeds.
+        let mut next = self.state.clone();
+        let profile = next.profiles.remove(from);
+        next.profiles.insert(to, profile);
+        self.save(next)
+    }
+
     fn has_profile_name(&self, except: Option<usize>, name: &str) -> bool {
         self.profiles().iter().enumerate().any(|(index, profile)| {
             Some(index) != except && profile.name.eq_ignore_ascii_case(name)
