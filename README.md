@@ -4,7 +4,7 @@ WinProxyChange 是一款 Windows 代理切换工具。你可以保存多套 HTTP
 
 ## 下载并运行
 
-打开 [GitHub 发布页](https://github.com/exxxdox/WinProxyChange/releases/tag/v0.2.1)，在 **Assets** 中下载 `win-proxy-change.exe`，双击运行。发布版适用于 64 位 Windows（x64）。
+打开 [GitHub 发布页](https://github.com/exxxdox/WinProxyChange/releases)，在 **Assets** 中下载 `win-proxy-change.exe`，双击运行。发布版适用于 64 位 Windows（x64）。
 
 ## 快速开始
 
