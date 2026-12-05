@@ -1,6 +1,9 @@
 [tools]
 rust = "1.100.0"
 
+[settings]
+lockfile_platforms = ["windows-x64"]
+
 [tasks.run]
 description = "Run the Windows proxy manager"
 run = "cargo run --locked"
