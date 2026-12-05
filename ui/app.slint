@@ -1,21 +1,55 @@
-import { Button, LineEdit, StandardListView, TextEdit } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, StandardListView, TextEdit } from "std-widgets.slint";
+
+global Theme {
+    out property <color> canvas: #f1f5fa;
+    out property <color> surface: #ffffff;
+    out property <color> border: #d5dfe9;
+    out property <color> ink: #182b42;
+    out property <color> muted: #495e75;
+    out property <color> navy: #122b46;
+    out property <color> status-surface: #203d5b;
+    out property <color> status-border: #41617e;
+    out property <color> on-navy: #ffffff;
+    out property <color> on-navy-muted: #d1e2f5;
+    out property <color> info-surface: #e8f0f9;
+    out property <color> info-ink: #2c4f75;
+    out property <color> warning-surface: #fff4dc;
+    out property <color> warning-ink: #744914;
+    out property <color> error-surface: #fff0ef;
+    out property <color> error-ink: #902d39;
+}
+
+component SectionTitle inherits Text {
+    color: Theme.ink;
+    font-size: 18px;
+    font-weight: 700;
+    vertical-alignment: center;
+}
 
 component FieldLabel inherits Text {
-    color: #38445d;
+    color: Theme.muted;
     font-size: 13px;
     font-weight: 600;
+}
+
+component Panel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.border;
 }
 
 component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> example;
+    in property <length> editor-min-width: 160px;
     in-out property <string> value <=> editor.text;
     callback edited;
-    spacing: 6px;
-    FieldLabel {
-        text: root.label;
-    }
+    forward-focus: editor;
+    spacing: 5px;
+    FieldLabel { text: root.label; }
     editor := LineEdit {
+        min-width: root.editor-min-width;
         min-height: 36px;
         placeholder-text: root.example;
         accessible-label: root.label;
@@ -29,13 +63,17 @@ component BypassField inherits VerticalLayout {
     in-out property <string> value <=> editor.text;
     callback edited;
 
-    spacing: 6px;
+    // Share the row equally even though the two labels have different widths.
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    spacing: 5px;
     FieldLabel { text: root.label; }
     editor := TextEdit {
-        height: 62px;
+        height: 64px;
         wrap: char-wrap;
-        // Fluent draws its 14px scrollbar over the viewport. Wrap before its
-        // track and leave a 2px gap so text and the hovered scrollbar stay apart.
+        // Fluent draws its scrollbar on top of the viewport.
         content-width: self.visible-width - 16px;
         placeholder-text: root.example;
         accessible-label: root.label;
@@ -61,43 +99,48 @@ component StatusCard inherits Rectangle {
     in property <bool> reset-enabled;
     callback reset;
 
-    // Status changes can wrap the text without shifting either card.
+    // Size the cards equally and keep resets stationary when status text changes.
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    border-radius: 14px;
-    VerticalLayout {
-        padding: 16px;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 6px;
-        Text {
-            text: root.label;
-            color: #cad5f7;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        HorizontalLayout {
-            spacing: 10px;
+    height: 70px;
+    background: Theme.status-surface;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.status-border;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: Theme.on-navy-muted;
+                font-size: 12px;
+                font-weight: 600;
+            }
             Text {
                 text: root.status;
-                color: #ffffff;
-                font-size: 16px;
+                color: Theme.on-navy;
+                font-size: 14px;
                 font-weight: 600;
-                horizontal-stretch: 1;
                 vertical-alignment: center;
                 wrap: word-wrap;
                 overflow: elide;
-                min-height: 42px;
-                max-height: 42px;
+                height: 37px;
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: root.reset-label;
-                    enabled: root.reset-enabled;
-                    clicked => { root.reset(); }
-                }
+        }
+        VerticalLayout {
+            alignment: center;
+            // Keep Fluent button labels legible on an otherwise dark panel.
+            Button {
+                text: root.reset-label;
+                enabled: root.reset-enabled;
+                clicked => { root.reset(); }
             }
         }
     }
@@ -117,7 +160,7 @@ export component ProxyWindow inherits Window {
     out property <length> startup-height: root.preferred-height;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
-    background: #f1f4fa;
+    background: Theme.canvas;
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
@@ -165,93 +208,115 @@ export component ProxyWindow inherits Window {
     }
 
     VerticalLayout {
-        padding: 24px;
-        padding-top: 20px;
-        padding-bottom: 20px;
+        padding: 20px;
         spacing: 12px;
 
         HorizontalLayout {
-            spacing: 14px;
-            Rectangle {
-                width: 5px;
-                border-radius: 2.5px;
-                background: #4c5bd6;
+            height: 42px;
+            spacing: 12px;
+            Image {
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("app-icon.png");
+                accessible-role: none;
             }
-            Text {
+            SectionTitle {
                 text: "Windows 代理切换";
-                color: #182443;
-                font-size: 30px;
-                font-weight: 700;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "清除全部";
-                    enabled: root.can-change-settings;
-                    clicked => { root.reset-settings(ApplyScope.both); }
-                }
+                font-size: 25px;
             }
         }
-        HorizontalLayout {
-            spacing: 14px;
-            StatusCard {
-                background: @linear-gradient(120deg, #1d294d, #293d76);
-                label: "系统代理";
-                status: root.system-status;
-                reset-label: "关闭系统代理";
-                reset-enabled: root.can-change-settings;
-                reset => { root.reset-settings(ApplyScope.system); }
-            }
-            StatusCard {
-                background: @linear-gradient(120deg, #28335c, #3b4382);
-                label: "环境变量";
-                status: root.environment-status;
-                reset-label: "删除环境变量";
-                reset-enabled: root.can-change-settings;
-                reset => { root.reset-settings(ApplyScope.environment); }
+
+        Rectangle {
+            background: Theme.navy;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    SectionTitle {
+                        text: "当前代理";
+                        color: Theme.on-navy;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "清除全部";
+                        enabled: root.can-change-settings;
+                        clicked => { root.reset-settings(ApplyScope.both); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    StatusCard {
+                        label: "系统代理";
+                        status: root.system-status;
+                        reset-label: "关闭系统代理";
+                        reset-enabled: root.can-change-settings;
+                        reset => { root.reset-settings(ApplyScope.system); }
+                    }
+                    StatusCard {
+                        label: "环境变量";
+                        status: root.environment-status;
+                        reset-label: "删除环境变量";
+                        reset-enabled: root.can-change-settings;
+                        reset => { root.reset-settings(ApplyScope.environment); }
+                    }
+                }
             }
         }
 
         HorizontalLayout {
-            spacing: 14px;
+            spacing: 12px;
             vertical-stretch: 1;
-            Rectangle {
-                width: 208px;
-                background: #e9eef9;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: #dbe2f1;
+            Panel {
+                width: 188px;
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
+                    padding: 12px;
+                    spacing: 8px;
                     HorizontalLayout {
-                        spacing: 6px;
-                        Text {
+                        SectionTitle {
                             text: "代理配置";
                             font-size: 16px;
-                            font-weight: 700;
-                            color: #202e51;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: root.profiles.length + " 个";
+                            color: Theme.muted;
+                            font-size: 12px;
                             vertical-alignment: center;
                         }
-                        Button {
-                            text: "＋ 新建";
-                            enabled: root.ready && !root.dirty;
-                            clicked => { root.select-profile(-1); }
+                    }
+                    Button {
+                        text: "新建配置";
+                        enabled: root.ready && !root.dirty;
+                        clicked => {
+                            root.select-profile(-1);
+                            // Start typing immediately and keep focus out of the saved list.
+                            name-field.focus();
                         }
                     }
-                    if root.profiles.length == 0 : Text {
-                        text: "暂无已保存的配置";
-                        color: #4f5d7a;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    Rectangle { height: 1px; background: Theme.border; }
+                    if root.profiles.length == 0 : VerticalLayout {
                         vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "暂无已保存的配置";
+                            color: Theme.ink;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "保存后可在这里快速切换";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
                     profile-list := StandardListView {
                         visible: root.profiles.length > 0;
                         model: root.profiles;
-
                         enabled: root.ready && !root.dirty;
                         accessible-label: "已保存的代理配置";
                         current-item-changed(index) => {
@@ -266,50 +331,42 @@ export component ProxyWindow inherits Window {
                 }
             }
 
-            Rectangle {
+            Panel {
                 horizontal-stretch: 1;
-                background: #ffffff;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: #dbe2f1;
                 VerticalLayout {
-                    padding: 20px;
-                    // Keep the taller bypass editors and recovery message visible at minimum height.
-                    padding-top: 16px;
-                    padding-bottom: 16px;
-                    spacing: 7px;
-                    Text {
+                    padding: 16px;
+                    spacing: 8px;
+                    SectionTitle {
                         text: root.selected < 0 ? "新建配置" : "编辑配置";
-                        font-size: 21px;
-                        font-weight: 700;
-                        color: #202e51;
+                        font-size: 20px;
                     }
-
-                    name-field := Field {
-                        label: "配置名称";
-                        example: "例如 公司代理";
-                        edited => { root.dirty = true; }
-                    }
+                    // Keep connection fields together so the bypass fields have room to wrap.
                     HorizontalLayout {
                         spacing: 12px;
-                        host-field := Field {
+                        name-field := Field {
                             horizontal-stretch: 1;
+                            label: "配置名称";
+                            example: "例如 公司代理";
+                            edited => { root.dirty = true; }
+                        }
+                        host-field := Field {
+                            horizontal-stretch: 2;
                             label: "代理地址";
                             example: "127.0.0.1";
                             edited => { root.dirty = true; }
                         }
                         port-field := Field {
-                            // Let the layout honor the Fluent editor's intrinsic minimum width.
-                            preferred-width: 168px;
+                            // Port numbers need less room than Fluent's default 160 px editor.
+                            editor-min-width: 88px;
                             horizontal-stretch: 0;
                             label: "端口";
                             example: "7890";
                             edited => { root.dirty = true; }
                         }
                     }
-                    // Pair the two bypass lists so the apply row fits in a short window.
                     HorizontalLayout {
                         spacing: 12px;
+                        vertical-stretch: 0;
                         win-field := BypassField {
                             label: "Windows 绕过列表（分号分隔）";
                             example: "*.example.test;<local>";
@@ -342,22 +399,18 @@ export component ProxyWindow inherits Window {
                             clicked => { root.discard-profile(); }
                         }
                         Button {
-                            text: "保存";
+                            text: "保存配置";
                             primary: root.dirty;
                             enabled: root.ready && root.dirty;
                             clicked => { root.save-profile(); }
                         }
                     }
-
-                    Rectangle { height: 1px; background: #e3e8f2; }
-                    // Keep live settings actions apart from actions on saved profiles.
+                    Rectangle { height: 1px; background: Theme.border; }
+                    // Applying changes live settings, while the row above edits saved profiles.
                     HorizontalLayout {
                         spacing: 8px;
-                        Text {
+                        FieldLabel {
                             text: "应用范围";
-                            color: #4f5d7a;
-                            font-size: 13px;
-                            font-weight: 600;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
@@ -373,8 +426,8 @@ export component ProxyWindow inherits Window {
                         }
                         Button {
                             text: "同时应用";
-                            primary: true;
                             enabled: root.can-apply && !root.system-needs-recovery && !root.environment-needs-recovery;
+                            primary: self.enabled;
                             clicked => { root.apply-profile(ApplyScope.both); }
                         }
                     }
@@ -383,44 +436,54 @@ export component ProxyWindow inherits Window {
         }
 
         Rectangle {
-            background: root.has-error ? #fff0ef
-                : root.recovery-message != "" || root.dirty ? #fff4dc : #e8eefb;
-            border-radius: 9px;
+            // Keep feedback stationary when a broadcast starts or recovery actions appear.
+            height: 64px;
+            background: root.has-error ? Theme.error-surface
+                : root.recovery-message != "" || root.dirty ? Theme.warning-surface : Theme.info-surface;
+            border-radius: 8px;
             HorizontalLayout {
-                padding: 9px;
+                padding: 8px;
+                padding-top: 5px;
+                padding-bottom: 5px;
                 padding-left: 12px;
-                spacing: 10px;
-                Rectangle {
-                    width: 3px;
-                    border-radius: 1.5px;
-                    background: root.has-error ? #be4251
-                        : root.recovery-message != "" || root.dirty ? #a36612 : #4c5bd6;
-                }
-                Text {
-                    text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
-                        + (root.dirty && !root.message-error ? "编辑尚未保存"
-                            : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
-                        + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
-                            : root.notification-error != "" ? "\n" + root.notification-error : "");
-                    color: root.has-error ? #902d39
-                        : root.recovery-message != "" || root.dirty ? #744914 : #3b4c73;
-                    // Reserve the second line so the notification cannot resize the form.
-                    min-height: 42px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-                if root.recovery-message != "" || root.notification-error != "" : VerticalLayout {
-                    spacing: 5px;
-                    alignment: center;
-                    if root.recovery-message != "" : Button {
-                        text: "保留当前设置";
-                        enabled: root.can-change-settings;
-                        clicked => { root.acknowledge-recovery(); }
+                spacing: 8px;
+                feedback-scroll := ScrollView {
+                    min-height: 0px;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, feedback.preferred-height);
+                    horizontal-scrollbar-policy: always-off;
+                    feedback := Text {
+                        // Leave a gutter without centering the text inside the scroll viewport.
+                        x: 0px;
+                        y: 0px;
+                        width: feedback-scroll.content-width - 16px;
+                        height: feedback-scroll.content-height;
+                        text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
+                            + (root.dirty && !root.message-error ? "编辑尚未保存"
+                                : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
+                            + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
+                                : root.notification-error != "" ? "\n" + root.notification-error : "");
+                        color: root.has-error ? Theme.error-ink
+                            : root.recovery-message != "" || root.dirty ? Theme.warning-ink : Theme.info-ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
                     }
-                    if root.notification-error != "" : Button {
-                        text: "重试通知";
-                        enabled: root.ready && !root.notifying;
-                        clicked => { root.retry-notification(); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.recovery-message != "" : Button {
+                            text: "保留当前设置";
+                            enabled: root.can-change-settings;
+                            clicked => { root.acknowledge-recovery(); }
+                        }
+                        if root.notification-error != "" : Button {
+                            text: "重试通知";
+                            enabled: root.ready && !root.notifying;
+                            clicked => { root.retry-notification(); }
+                        }
                     }
                 }
             }

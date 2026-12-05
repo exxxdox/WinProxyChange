@@ -1,9 +1,9 @@
 #![cfg(windows)]
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter, WindowEvent};
+use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, StandardListViewItem, VecModel};
 
 slint::include_modules!();
@@ -32,7 +32,8 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
     let filled = ui.window().take_snapshot().unwrap();
     let stride = filled.width() as usize * 4;
 
-    for editor_left in [266, 497] {
+    // The two bypass fields share the editor panel at its minimum width.
+    for editor_left in [236, 486] {
         let first_text_row = filled
             .as_bytes()
             .chunks_exact(stride)
@@ -42,7 +43,7 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
                     != empty[(editor_left + 12) * 4..(editor_left + 36) * 4]
             })
             .expect("bypass text is visible");
-        let gutter = editor_left + 219 - 12 - 14..editor_left + 219 - 12;
+        let gutter = editor_left + 238 - 12 - 14..editor_left + 238 - 12;
         let has_text_in_gutter = filled
             .as_bytes()
             .chunks_exact(stride)
@@ -115,6 +116,93 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
     }
 }
 
+#[test]
+fn recovery_and_notification_actions_fit_at_minimum_height() {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    let ui = ProxyWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.set_ready(true);
+    let calls = Rc::new(Cell::new((0, 0)));
+    let recovery_calls = calls.clone();
+    ui.on_acknowledge_recovery(move || {
+        let (recovery, retry) = recovery_calls.get();
+        recovery_calls.set((recovery + 1, retry));
+    });
+    let retry_calls = calls.clone();
+    ui.on_retry_notification(move || {
+        let (recovery, retry) = retry_calls.get();
+        retry_calls.set((recovery, retry + 1));
+    });
+
+    for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        adapter.set_size(LogicalSize::new(760.0, 640.0));
+        ui.set_environment_needs_recovery(true);
+        ui.set_message("已关闭系统代理。".into());
+        ui.set_notification_error("通知其他应用刷新环境变量失败，请重试。".into());
+
+        let snapshot = ui.window().take_snapshot().unwrap();
+        let (width, height) = (snapshot.width() as usize, snapshot.height() as usize);
+        let feedback_at = |logical_y: f32| {
+            let x = width / 2;
+            let y = (logical_y * scale_factor) as usize;
+            let offset = (y * width + x) * 4;
+            assert!(y < height);
+            snapshot.as_bytes()[offset..offset + 4] == [255, 240, 239, 255]
+        };
+        // Both buttons should fit with the footer's bottom padding still visible.
+        assert!(
+            feedback_at(615.0),
+            "footer was clipped at scale {scale_factor}"
+        );
+        assert!(
+            !feedback_at(625.0),
+            "footer overflowed at scale {scale_factor}"
+        );
+        calls.set((0, 0));
+        click(&ui, 582.0, 588.0);
+        click(&ui, 692.0, 588.0);
+        assert_eq!(calls.get(), (1, 1), "at scale {scale_factor}");
+    }
+}
+
+#[test]
+fn creating_a_profile_focuses_the_name_field() {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    let ui = ProxyWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.set_ready(true);
+    ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("本机代理")])).into());
+    ui.set_selected(0);
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+    adapter.set_size(LogicalSize::new(760.0, 640.0));
+
+    click(&ui, 114.0, 279.0);
+    assert_eq!(ui.get_selected(), -1);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+    assert_eq!(ui.get_profile_name(), "A");
+    assert!(ui.get_dirty());
+}
+
+fn click(ui: &ProxyWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
 fn footer_top(ui: &ProxyWindow) -> u32 {
     let pixels = ui.window().take_snapshot().unwrap();
     // The footer and form share a vertical layout, so a moving footer resizes the form.
@@ -124,7 +212,7 @@ fn footer_top(ui: &ProxyWindow) -> u32 {
         .chunks_exact(pixels.width() as usize * 4)
         .enumerate()
         .skip(pixels.height() as usize / 2)
-        .find(|(_, row)| row[x * 4..x * 4 + 4] == [232, 238, 251, 255])
+        .find(|(_, row)| row[x * 4..x * 4 + 4] == [232, 240, 249, 255])
         .map(|(y, _)| y as u32)
         .expect("status footer is visible")
 }
