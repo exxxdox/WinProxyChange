@@ -34,6 +34,13 @@ mod desktop {
             &mut self,
             notify: impl FnOnce() -> io::Result<()> + Send + 'static,
         ) -> io::Result<()> {
+            // Keep the original result available until the UI has collected it.
+            if self.0.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "上一条环境变量通知尚未完成",
+                ));
+            }
             self.0 = Some(thread::Builder::new().spawn(notify)?);
             Ok(())
         }
@@ -168,6 +175,25 @@ mod desktop {
 
         let notification_timer = Rc::new(Timer::default());
         let weak = ui.as_weak();
+        let retry_notification = notification.clone();
+        let retry_timer = notification_timer.clone();
+        ui.on_retry_notification(move || {
+            if let Some(ui) = weak.upgrade() {
+                notify_environment(&ui, &retry_notification, &retry_timer);
+            }
+        });
+
+        let weak = ui.as_weak();
+        let state = app.clone();
+        ui.on_acknowledge_recovery(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = state.borrow_mut();
+            let result = app.acknowledge_recovery();
+            refresh_recovery(&ui, &app);
+            report(&ui, result, "已保留当前 Windows 代理设置。");
+        });
+
+        let weak = ui.as_weak();
         let state = app.clone();
         let apply_notification = notification.clone();
         let apply_timer = notification_timer.clone();
@@ -222,8 +248,11 @@ mod desktop {
         notification: &Rc<RefCell<EnvironmentNotification>>,
         timer: &Rc<Timer>,
     ) {
-        // Rollbacks and no-op retries also need a chance to update other processes.
+        // Broadcasts also refresh processes after a settings rollback.
         if let Err(error) = notification.borrow_mut().start(Windows::notify_environment) {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                return;
+            }
             report_notification(ui, Err(error));
             return;
         }
@@ -247,7 +276,7 @@ mod desktop {
     fn report_notification(ui: &ProxyWindow, result: io::Result<()>) {
         ui.set_notifying(false);
         ui.set_notification_error(result.err().map_or_else(Default::default, |error| {
-            format!("通知其他应用刷新环境变量失败。可重新执行操作以再次通知。{error}").into()
+            format!("通知其他应用刷新环境变量失败。{error}").into()
         }));
     }
 
@@ -259,6 +288,10 @@ mod desktop {
             .into(),
         );
         refresh_current_status(ui, app);
+        refresh_recovery(ui, app);
+    }
+
+    fn refresh_recovery(ui: &ProxyWindow, app: &App) {
         ui.set_system_needs_recovery(app.needs_recovery_for(Scope::System));
         ui.set_environment_needs_recovery(app.needs_recovery_for(Scope::Environment));
     }
@@ -314,6 +347,10 @@ mod desktop {
                 .unwrap();
 
             assert!(notification.poll().is_none());
+            assert_eq!(
+                notification.start(|| Ok(())).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
             release.send(()).unwrap();
             assert_eq!(
                 notification.wait().unwrap().unwrap_err().to_string(),

@@ -75,14 +75,19 @@ impl Backend for Windows {
         // promises to preserve cannot block recovery.
         if scope.includes_system() {
             ensure_user_scope()?;
-            let mut flags = flags_query();
-            query_wininet(slice::from_mut(&mut flags))?;
-            settings.flags = unsafe { flags.Value.dwValue };
+            settings.flags = read_wininet_flags()?;
         }
         if scope.includes_environment() {
             settings.env = read_env(false)?;
         }
         Ok(settings)
+    }
+
+    fn read_environment_value_for_rollback(&self, index: usize) -> io::Result<Option<EnvValue>> {
+        match open_environment_for_read()? {
+            Some(key) => read_env_value(&key, ENV_NAMES[index]),
+            None => Ok(None),
+        }
     }
 
     fn write(
@@ -161,6 +166,13 @@ fn flags_query() -> INTERNET_PER_CONN_OPTIONW {
     }
 }
 
+fn read_wininet_flags() -> io::Result<u32> {
+    let mut flags = flags_query();
+    query_wininet(slice::from_mut(&mut flags))?;
+    // The single FLAGS_UI option returns a DWORD in this arm of the union.
+    Ok(unsafe { flags.Value.dwValue })
+}
+
 fn query_wininet(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> io::Result<()> {
     let mut list = option_list(options);
     let mut length = list.dwSize;
@@ -199,29 +211,19 @@ unsafe fn take_wininet_string(value: *mut u16) -> io::Result<String> {
 }
 
 fn write_wininet(before: &Settings, target: &Settings, applied: &mut Settings) -> io::Result<()> {
-    // Set the endpoint before enabling it, and track each successful call so a
-    // partial failure can only roll back fields this operation actually wrote.
-    if before.server != target.server {
-        write_wininet_string(INTERNET_PER_CONN_PROXY_SERVER, &target.server)?;
-        applied.server.clone_from(&target.server);
-    }
-    if before.bypass != target.bypass {
-        write_wininet_string(INTERNET_PER_CONN_PROXY_BYPASS, &target.bypass)?;
-        applied.bypass.clone_from(&target.bypass);
-    }
-    if before.flags != target.flags {
-        write_wininet_option(
-            INTERNET_PER_CONN_FLAGS,
-            INTERNET_PER_CONN_OPTIONW_0 {
-                dwValue: target.flags,
-            },
-        )?;
-        applied.flags = target.flags;
-    }
-    if before.flags == applied.flags
-        && before.server == applied.server
-        && before.bypass == applied.bypass
-    {
+    if !write_wininet_options(
+        before,
+        target,
+        applied,
+        |strings_changed| {
+            if strings_changed {
+                read_wininet()
+            } else {
+                Ok((read_wininet_flags()?, String::new(), String::new()))
+            }
+        },
+        set_wininet_options,
+    )? {
         return Ok(());
     }
     // Publish the system change and refresh the current WinINet instance's cache.
@@ -239,22 +241,96 @@ fn write_wininet(before: &Settings, target: &Settings, applied: &mut Settings) -
     Ok(())
 }
 
-fn write_wininet_string(option: u32, value: &str) -> io::Result<()> {
-    let mut value = wide(value);
-    write_wininet_option(
-        option,
-        INTERNET_PER_CONN_OPTIONW_0 {
-            pszValue: value.as_mut_ptr(),
-        },
-    )
+fn write_wininet_options(
+    before: &Settings,
+    target: &Settings,
+    applied: &mut Settings,
+    read_live: impl FnOnce(bool) -> io::Result<(u32, String, String)>,
+    set_options: impl FnOnce(&mut [INTERNET_PER_CONN_OPTIONW]) -> io::Result<()>,
+) -> io::Result<bool> {
+    let owned_flags = before.flags ^ target.flags;
+    let strings_changed = before.server != target.server || before.bypass != target.bypass;
+    if !strings_changed && owned_flags == 0 {
+        return Ok(false);
+    }
+    let (live_flags, live_server, live_bypass) = read_live(strings_changed)?;
+    let mut server = pending_wininet_string(&before.server, &target.server, &live_server, "地址")?;
+    let mut bypass =
+        pending_wininet_string(&before.bypass, &target.bypass, &live_bypass, "绕过列表")?;
+    let mut changed_flags = 0;
+    let mut options = Vec::with_capacity(3);
+
+    // Submit all changed options together so readers have less opportunity to see a mixed setup.
+    if let Some(server) = &mut server {
+        options.push(wininet_string_option(
+            INTERNET_PER_CONN_PROXY_SERVER,
+            server,
+        ));
+    }
+    if let Some(bypass) = &mut bypass {
+        options.push(wininet_string_option(
+            INTERNET_PER_CONN_PROXY_BYPASS,
+            bypass,
+        ));
+    }
+    if owned_flags != 0 {
+        let next_flags = (live_flags & !owned_flags) | (target.flags & owned_flags);
+        changed_flags = live_flags ^ next_flags;
+        if changed_flags != 0 {
+            options.push(INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_FLAGS,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    dwValue: next_flags,
+                },
+            });
+        }
+    }
+    if options.is_empty() {
+        return Ok(false);
+    }
+
+    // WinINet does not guarantee an atomic update. Track attempted options before the call
+    // so that a partial error can still be rolled back where the live value matches the target.
+    if server.is_some() {
+        applied.server.clone_from(&target.server);
+    }
+    if bypass.is_some() {
+        applied.bypass.clone_from(&target.bypass);
+    }
+    applied.flags = (before.flags & !changed_flags) | (target.flags & changed_flags);
+    set_options(&mut options)?;
+    Ok(true)
 }
 
-fn write_wininet_option(option: u32, value: INTERNET_PER_CONN_OPTIONW_0) -> io::Result<()> {
-    let mut option = INTERNET_PER_CONN_OPTIONW {
+fn pending_wininet_string(
+    before: &str,
+    target: &str,
+    live: &str,
+    label: &str,
+) -> io::Result<Option<Vec<u16>>> {
+    // Do not claim values another process already set or overwrite its unrelated edit.
+    if before == target || live == target {
+        return Ok(None);
+    }
+    if live != before {
+        return Err(io::Error::other(format!(
+            "Windows 代理{label}在操作期间发生变化，请检查当前设置后重试"
+        )));
+    }
+    Ok(Some(wide(target)))
+}
+
+fn wininet_string_option(option: u32, value: &mut [u16]) -> INTERNET_PER_CONN_OPTIONW {
+    INTERNET_PER_CONN_OPTIONW {
         dwOption: option,
-        Value: value,
-    };
-    let mut list = option_list(slice::from_mut(&mut option));
+        Value: INTERNET_PER_CONN_OPTIONW_0 {
+            pszValue: value.as_mut_ptr(),
+        },
+    }
+}
+
+fn set_wininet_options(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> io::Result<()> {
+    let mut list = option_list(options);
     // The list and pointed-to UTF-16 buffers remain live for the synchronous API call.
     let success = unsafe {
         InternetSetOptionW(
@@ -274,13 +350,19 @@ fn write_wininet_option(option: u32, value: INTERNET_PER_CONN_OPTIONW_0) -> io::
 }
 
 fn read_env(include_no_proxy: bool) -> io::Result<[Option<EnvValue>; 3]> {
+    match open_environment_for_read()? {
+        Some(key) => read_env_values(&key, include_no_proxy),
+        None => Ok([None, None, None]),
+    }
+}
+
+fn open_environment_for_read() -> io::Result<Option<RegKey>> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    let key = match user.open_subkey_with_flags("Environment", KEY_QUERY_VALUE) {
-        Ok(key) => key,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok([None, None, None]),
-        Err(error) => return Err(error),
-    };
-    read_env_values(&key, include_no_proxy)
+    match user.open_subkey_with_flags("Environment", KEY_QUERY_VALUE) {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_env_values(key: &RegKey, include_no_proxy: bool) -> io::Result<[Option<EnvValue>; 3]> {
@@ -291,20 +373,22 @@ fn read_env_values(key: &RegKey, include_no_proxy: bool) -> io::Result<[Option<E
     };
     let mut values = [None, None, None];
     for (&name, value) in names.iter().zip(&mut values) {
-        match key.get_raw_value(name) {
-            Ok(raw) if matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ) => {
-                // Preserve the exact registry bytes, including expandable values and empty strings.
-                *value = Some(EnvValue {
-                    expandable: raw.vtype == REG_EXPAND_SZ,
-                    bytes: raw.bytes.into_owned(),
-                });
-            }
-            Ok(_) => return Err(io::Error::other(format!("{name} 的注册表类型不是字符串"))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        *value = read_env_value(key, name)?;
     }
     Ok(values)
+}
+
+fn read_env_value(key: &RegKey, name: &str) -> io::Result<Option<EnvValue>> {
+    match key.get_raw_value(name) {
+        // Preserve the exact registry bytes, including expandable values and empty strings.
+        Ok(raw) if matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ) => Ok(Some(EnvValue {
+            expandable: raw.vtype == REG_EXPAND_SZ,
+            bytes: raw.bytes.into_owned(),
+        })),
+        Ok(_) => Err(io::Error::other(format!("{name} 的注册表类型不是字符串"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn write_env(
@@ -381,6 +465,137 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn writes_lan_changes_together_and_keeps_live_automatic_flags() {
+        let before = Settings {
+            flags: 1,
+            ..Settings::default()
+        };
+        let target = Settings {
+            flags: 3,
+            server: "new.test:8080".into(),
+            bypass: "<local>".into(),
+            ..before.clone()
+        };
+        let mut applied = before.clone();
+        let changed = write_wininet_options(
+            &before,
+            &target,
+            &mut applied,
+            |strings_changed| {
+                assert!(strings_changed);
+                Ok((9, before.server.clone(), before.bypass.clone()))
+            },
+            |options| {
+                assert_eq!(options.len(), 3);
+                assert_eq!(options[0].dwOption, INTERNET_PER_CONN_PROXY_SERVER);
+                assert_eq!(options[1].dwOption, INTERNET_PER_CONN_PROXY_BYPASS);
+                assert_eq!(options[2].dwOption, INTERNET_PER_CONN_FLAGS);
+                // The pending manual-proxy change is merged with WPAD enabled externally.
+                assert_eq!(unsafe { options[2].Value.dwValue }, 11);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(applied, target);
+    }
+
+    #[test]
+    fn does_not_claim_flags_that_another_process_already_set() {
+        let before = Settings {
+            flags: 1,
+            ..Settings::default()
+        };
+        let target = Settings {
+            flags: 3,
+            ..before.clone()
+        };
+        let mut applied = before.clone();
+        let changed = write_wininet_options(
+            &before,
+            &target,
+            &mut applied,
+            |strings_changed| {
+                assert!(!strings_changed);
+                Ok((11, String::new(), String::new()))
+            },
+            |_| panic!("a no-op must not call InternetSetOption"),
+        )
+        .unwrap();
+        assert!(!changed);
+        assert_eq!(applied, before);
+    }
+
+    #[test]
+    fn retains_attempted_options_for_readback_after_a_failed_batch() {
+        let before = Settings {
+            flags: 1,
+            ..Settings::default()
+        };
+        let target = Settings {
+            flags: 3,
+            server: "new.test:8080".into(),
+            ..before.clone()
+        };
+        let mut applied = before.clone();
+        let result = write_wininet_options(
+            &before,
+            &target,
+            &mut applied,
+            |_| Ok((11, before.server.clone(), before.bypass.clone())),
+            |_| Err(io::Error::other("batch failed")),
+        );
+        assert!(result.is_err());
+        assert_eq!(applied.flags, 1);
+        assert_eq!(applied.server, "new.test:8080");
+    }
+
+    #[test]
+    fn failed_batch_does_not_claim_server_already_set_by_another_process() {
+        let before = Settings::default();
+        let target = Settings {
+            server: "new.test:8080".into(),
+            bypass: "<local>".into(),
+            ..before.clone()
+        };
+        let mut applied = before.clone();
+        let result = write_wininet_options(
+            &before,
+            &target,
+            &mut applied,
+            |_| Ok((0, target.server.clone(), before.bypass.clone())),
+            |options| {
+                assert_eq!(options.len(), 1);
+                assert_eq!(options[0].dwOption, INTERNET_PER_CONN_PROXY_BYPASS);
+                Err(io::Error::other("batch failed"))
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(applied.server, before.server);
+        assert_eq!(applied.bypass, target.bypass);
+    }
+
+    #[test]
+    fn refuses_batch_that_would_overwrite_an_external_bypass_edit() {
+        let before = Settings::default();
+        let target = Settings {
+            server: "new.test:8080".into(),
+            bypass: "<local>".into(),
+            ..before.clone()
+        };
+        let mut applied = before.clone();
+        let result = write_wininet_options(
+            &before,
+            &target,
+            &mut applied,
+            |_| Ok((0, before.server.clone(), "external.test".into())),
+            |_| panic!("conflicting batches must not call InternetSetOption"),
+        );
+        assert!(result.is_err());
+        assert_eq!(applied, before);
+    }
+
+    #[test]
     fn reads_live_lan_settings_without_changing_them() {
         read_wininet().unwrap();
     }
@@ -436,6 +651,11 @@ mod tests {
             key.set_value("HTTP_PROXY", &"http://example.test:8080")?;
             key.set_value("HTTPS_PROXY", &"http://example.test:8080")?;
             key.set_value("NO_PROXY", &123_u32)?;
+            assert_eq!(
+                read_env_value(&key, "HTTP_PROXY")?,
+                Some(EnvValue::string("http://example.test:8080"))
+            );
+            assert!(read_env_value(&key, "NO_PROXY").is_err());
             let before = read_env_values(&key, false)?;
             let mut applied = before.clone();
             write_env_values(&key, &before, &[None, None, None], &mut applied)?;

@@ -84,10 +84,10 @@ impl Profile {
     }
 
     fn settings(&self, previous_flags: u32) -> Settings {
-        // Keep PAC and auto-detection settings as they were before this switch.
+        // Enable manual proxy without changing the existing direct or automatic modes.
         let url = EnvValue::string(&format!("http://{}", self.endpoint()));
         Settings {
-            flags: previous_flags | DIRECT | MANUAL_PROXY,
+            flags: previous_flags | MANUAL_PROXY,
             server: self.endpoint(),
             bypass: self.windows_bypass.clone(),
             env: [
@@ -204,7 +204,11 @@ pub trait Backend {
         self.read(scope)
     }
 
-    // Record successful changes as they happen so rollback can leave untouched fields alone.
+    fn read_environment_value_for_rollback(&self, index: usize) -> io::Result<Option<EnvValue>> {
+        Ok(self.read(Scope::Environment)?.env[index].clone())
+    }
+
+    // Record writes that may have taken effect so rollback can check those fields individually.
     fn write(
         &mut self,
         scope: Scope,
@@ -328,6 +332,16 @@ impl App {
         })
     }
 
+    pub fn acknowledge_recovery(&mut self) -> io::Result<()> {
+        if !self.needs_recovery() {
+            return Ok(());
+        }
+        // A restart leaves no before-values. Keep the live settings the user reviewed.
+        let mut next = self.state.clone();
+        next.pending_scope = None;
+        self.save(next)
+    }
+
     pub fn save_profile(&mut self, index: Option<usize>, profile: Profile) -> io::Result<()> {
         let profile = profile.validated()?;
         let mut next = self.state.clone();
@@ -397,7 +411,7 @@ impl App {
         backend: &mut impl Backend,
     ) -> io::Result<()> {
         if self.needs_recovery_for(scope) {
-            return Err(invalid("上次设置更新未完成，请先重置"));
+            return Err(invalid("上次设置更新未完成，请先检查并确认当前设置"));
         }
         let profile = self
             .profiles()
@@ -464,8 +478,8 @@ impl App {
             .and_then(|()| self.save(next));
         if let Err(error) = result {
             // Restore each store independently so a failed read in one cannot strand the other.
-            let system = rollback(backend, Scope::System, before, &applied, reset);
-            let environment = rollback(backend, Scope::Environment, before, &applied, reset);
+            let system = rollback_system(backend, before, &applied, reset);
+            let environment = rollback_environment(backend, &before.env, &applied.env);
             let mut restored = previous;
             restored.pending_scope = Scope::from_parts(
                 previous_system || system.is_err(),
@@ -475,7 +489,7 @@ impl App {
             return match system.and(environment).and(save) {
                 Ok(()) => Err(io::Error::other(format!("更新失败，已回滚。{error}"))),
                 Err(rollback) => Err(io::Error::other(format!(
-                    "更新和回滚失败，请重试重置。{error} / {rollback}"
+                    "更新失败，回滚未完成。请检查并确认当前设置。{error} / {rollback}"
                 ))),
             };
         }
@@ -505,7 +519,7 @@ fn verify_change(
     let system_matches = if reset {
         actual.flags & MANUAL_PROXY == 0
     } else {
-        actual.flags == target.flags
+        actual.flags & MANUAL_PROXY == target.flags & MANUAL_PROXY
             && actual.server == target.server
             && actual.bypass == target.bypass
     };
@@ -531,74 +545,84 @@ fn read_for_change(backend: &impl Backend, scope: Scope, reset: bool) -> io::Res
     }
 }
 
-fn rollback(
+fn rollback_system(
     backend: &mut impl Backend,
-    scope: Scope,
     before: &Settings,
     applied: &Settings,
     reset: bool,
 ) -> io::Result<()> {
-    let changed = if scope == Scope::System {
-        before.flags != applied.flags
-            || before.server != applied.server
-            || before.bypass != applied.bypass
-    } else {
-        before.env != applied.env
-    };
-    if !changed {
+    if before.flags == applied.flags
+        && before.server == applied.server
+        && before.bypass == applied.bypass
+    {
         return Ok(());
     }
 
-    let actual = read_for_change(backend, scope, reset)?;
+    let actual = read_for_change(backend, Scope::System, reset)?;
     let mut target = actual.clone();
-    if scope == Scope::System {
-        restore_field(
-            &actual.flags,
-            &applied.flags,
-            &before.flags,
-            &mut target.flags,
-        );
-        restore_field(
-            &actual.server,
-            &applied.server,
-            &before.server,
-            &mut target.server,
-        );
-        restore_field(
-            &actual.bypass,
-            &applied.bypass,
-            &before.bypass,
-            &mut target.bypass,
-        );
-    } else {
-        for (index, value) in target.env.iter_mut().enumerate() {
-            restore_field(
-                &actual.env[index],
-                &applied.env[index],
-                &before.env[index],
-                value,
-            );
-        }
-    }
+    // Restore only bits we changed and that still hold our applied value.
+    let flags_to_restore = (before.flags ^ applied.flags) & !(actual.flags ^ applied.flags);
+    target.flags = actual.flags ^ flags_to_restore;
+    restore_field(
+        &actual.server,
+        &applied.server,
+        &before.server,
+        &mut target.server,
+    );
+    restore_field(
+        &actual.bypass,
+        &applied.bypass,
+        &before.bypass,
+        &mut target.bypass,
+    );
     if target == actual {
         return Ok(());
     }
 
     let mut restored = actual.clone();
-    backend.write(scope, &actual, &target, &mut restored)?;
-    let verified = read_for_change(backend, scope, reset)?;
-    let system_matches = (actual.flags == target.flags || verified.flags == target.flags)
+    backend.write(Scope::System, &actual, &target, &mut restored)?;
+    let verified = read_for_change(backend, Scope::System, reset)?;
+    let system_matches = verified.flags & flags_to_restore == target.flags & flags_to_restore
         && (actual.server == target.server || verified.server == target.server)
         && (actual.bypass == target.bypass || verified.bypass == target.bypass);
-    let environment_matches = (0..3).all(|index| {
-        actual.env[index] == target.env[index] || verified.env[index] == target.env[index]
-    });
-    if (scope == Scope::System && !system_matches)
-        || (scope == Scope::Environment && !environment_matches)
-    {
+    if !system_matches {
         return Err(io::Error::other("Windows 设置读回与回滚值不一致"));
     }
     Ok(())
+}
+
+fn rollback_environment(
+    backend: &mut impl Backend,
+    before: &[Option<EnvValue>; 3],
+    applied: &[Option<EnvValue>; 3],
+) -> io::Result<()> {
+    let mut first_error = None;
+    for (index, (old, written)) in before.iter().zip(applied).enumerate() {
+        if old == written {
+            continue;
+        }
+        // A bad value must not block restoration of the other variables.
+        let result = (|| {
+            let current = backend.read_environment_value_for_rollback(index)?;
+            if &current != written {
+                return Ok(());
+            }
+            let mut actual = Settings::default();
+            actual.env[index] = current;
+            let mut target = actual.clone();
+            target.env[index].clone_from(old);
+            let mut restored = actual.clone();
+            backend.write(Scope::Environment, &actual, &target, &mut restored)?;
+            if &backend.read_environment_value_for_rollback(index)? != old {
+                return Err(io::Error::other("Windows 环境变量读回与回滚值不一致"));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 fn restore_field<T: Clone + PartialEq>(actual: &T, applied: &T, before: &T, target: &mut T) {

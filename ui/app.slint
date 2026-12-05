@@ -139,14 +139,16 @@ export component ProxyWindow inherits Window {
     callback delete-profile;
     callback apply-profile(ApplyScope);
     callback reset-settings(ApplyScope);
+    callback acknowledge-recovery;
+    callback retry-notification;
 
     // Limit recovery to its own settings store and serialize environment broadcasts.
     private property <bool> can-change-settings: root.ready && !root.notifying;
     private property <bool> can-apply: root.can-change-settings && root.selected >= 0 && !root.dirty;
     private property <string> recovery-message: root.system-needs-recovery && root.environment-needs-recovery
-        ? "系统代理和环境变量更新未完成，请点击「清除全部」"
-        : root.system-needs-recovery ? "系统代理更新未完成，请点击「关闭系统代理」"
-        : root.environment-needs-recovery ? "环境变量更新未完成，请点击「删除环境变量」" : "";
+        ? "上次系统代理和环境变量更新中断，请核对上方的当前状态。"
+        : root.system-needs-recovery ? "上次系统代理更新中断，请核对上方的当前状态。"
+        : root.environment-needs-recovery ? "上次环境变量更新中断，请核对上方的当前状态。" : "";
     private property <bool> has-error: root.message-error || root.notification-error != "";
 
     changed selected => {
@@ -309,7 +311,7 @@ export component ProxyWindow inherits Window {
                             edited => { root.dirty = true; }
                         }
                         env-field := BypassField {
-                            label: "NO_PROXY（逗号分隔）";
+                            label: "NO_PROXY（逗号分隔，留空删除）";
                             example: "localhost,127.0.0.1";
                             edited => { root.dirty = true; }
                         }
@@ -399,6 +401,20 @@ export component ProxyWindow inherits Window {
                         : root.recovery-message != "" || root.dirty ? #744914 : #3b4c73;
                     wrap: word-wrap;
                     vertical-alignment: center;
+                }
+                if root.recovery-message != "" || root.notification-error != "" : VerticalLayout {
+                    spacing: 5px;
+                    alignment: center;
+                    if root.recovery-message != "" : Button {
+                        text: "保留当前设置";
+                        enabled: root.can-change-settings;
+                        clicked => { root.acknowledge-recovery(); }
+                    }
+                    if root.notification-error != "" : Button {
+                        text: "重试通知";
+                        enabled: root.ready && !root.notifying;
+                        clicked => { root.retry-notification(); }
+                    }
                 }
             }
         }

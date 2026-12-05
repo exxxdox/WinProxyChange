@@ -11,14 +11,21 @@ struct FakeWindows {
     only_scope: Option<Scope>,
     unreadable: Option<Scope>,
     fail_before_environment: bool,
+    interrupt_before_environment: bool,
     external_http_on_write: bool,
     external_server_on_failure: bool,
+    external_wpad_on_failure: bool,
+    unreadable_env_after_write: Option<usize>,
+    unreadable_env: Option<usize>,
 }
 
 impl Backend for FakeWindows {
     fn read(&self, scope: Scope) -> io::Result<Settings> {
         if self.unreadable == Some(scope) {
             return Err(io::Error::other("read unavailable"));
+        }
+        if scope.includes_environment() && self.unreadable_env.is_some() {
+            return Err(io::Error::other("one environment value is unreadable"));
         }
         assert!(self.only_scope.is_none_or(|expected| expected == scope));
         Ok(Settings {
@@ -43,6 +50,13 @@ impl Backend for FakeWindows {
                 [None, None, None]
             },
         })
+    }
+
+    fn read_environment_value_for_rollback(&self, index: usize) -> io::Result<Option<EnvValue>> {
+        if self.unreadable_env == Some(index) {
+            return Err(io::Error::other("environment value is unreadable"));
+        }
+        Ok(self.current.env[index].clone())
     }
 
     fn write(
@@ -81,9 +95,16 @@ impl Backend for FakeWindows {
             if std::mem::take(&mut self.external_server_on_failure) {
                 self.current.server = "external.test:3128".into();
             }
+            if std::mem::take(&mut self.external_wpad_on_failure) {
+                self.current.flags |= 8;
+            }
             return Err(io::Error::other("environment write failed"));
         }
         if scope.includes_environment() {
+            assert!(
+                !std::mem::take(&mut self.interrupt_before_environment),
+                "simulated interruption before writing the environment"
+            );
             for (((current, old), target), applied) in self
                 .current
                 .env
@@ -97,9 +118,124 @@ impl Backend for FakeWindows {
                     applied.clone_from(target);
                 }
             }
+            if let Some(index) = self.unreadable_env_after_write.take() {
+                self.unreadable_env = Some(index);
+            }
         }
         Ok(())
     }
+}
+
+#[test]
+fn rollback_removes_the_manual_flag_without_undoing_external_wpad() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    let mut windows = FakeWindows {
+        current: Settings {
+            flags: 1,
+            ..Settings::default()
+        },
+        failures: 1,
+        external_wpad_on_failure: true,
+        ..FakeWindows::default()
+    };
+
+    assert!(app.apply(0, Scope::Both, &mut windows).is_err());
+    assert_eq!(windows.current.flags, 9);
+    assert!(windows.current.server.is_empty());
+    assert!(!app.needs_recovery());
+}
+
+#[test]
+fn switching_manual_proxy_preserves_a_pac_only_connection_mode() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    let mut windows = FakeWindows {
+        current: Settings {
+            flags: 4,
+            ..Settings::default()
+        },
+        ..FakeWindows::default()
+    };
+
+    app.apply(0, Scope::System, &mut windows).unwrap();
+    assert_eq!(windows.current.flags, 6);
+    app.reset_scope(Scope::System, &mut windows).unwrap();
+    assert_eq!(windows.current.flags, 4);
+}
+
+#[test]
+fn rollback_restores_readable_variables_when_another_value_becomes_unreadable() {
+    for (unreadable, expected_pending) in [(0, true), (2, false)] {
+        let dir = tempdir().unwrap();
+        let mut app = App::open(dir.path()).unwrap();
+        app.save_profile(None, profile("Local", "localhost", "8080"))
+            .unwrap();
+        let original = [
+            Some(EnvValue::string("http://old.test:3128")),
+            Some(EnvValue::string("http://old.test:3129")),
+            Some(EnvValue::string(".example.test,localhost")),
+        ];
+        let mut windows = FakeWindows {
+            current: Settings {
+                env: original.clone(),
+                ..Settings::default()
+            },
+            unreadable_env_after_write: Some(unreadable),
+            ..FakeWindows::default()
+        };
+
+        assert!(app.apply(0, Scope::Environment, &mut windows).is_err());
+        if unreadable == 0 {
+            assert_eq!(
+                windows.current.env[0],
+                Some(EnvValue::string("http://localhost:8080"))
+            );
+        } else {
+            assert_eq!(windows.current.env[0], original[0]);
+        }
+        assert_eq!(windows.current.env[1..], original[1..]);
+        assert_eq!(app.needs_recovery_for(Scope::Environment), expected_pending);
+    }
+}
+
+#[test]
+fn acknowledging_interrupted_settings_does_not_clear_the_existing_proxy() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    let original = Settings {
+        flags: 3,
+        server: "old.test:3128".into(),
+        env: [Some(EnvValue::string("http://old.test:3128")), None, None],
+        ..Settings::default()
+    };
+    let mut windows = FakeWindows {
+        current: original.clone(),
+        interrupt_before_environment: true,
+        ..FakeWindows::default()
+    };
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.apply(0, Scope::Both, &mut windows).unwrap();
+    }));
+    assert!(interrupted.is_err());
+    drop(app);
+    assert_eq!(windows.current.server, "localhost:8080");
+    assert_eq!(windows.current.env, original.env);
+
+    let mut app = App::open(dir.path()).unwrap();
+    assert!(app.needs_recovery_for(Scope::Both));
+    app.acknowledge_recovery().unwrap();
+    drop(app);
+    let app = App::open(dir.path()).unwrap();
+    assert!(!app.needs_recovery());
+    assert_eq!(windows.current.server, "localhost:8080");
+    assert_eq!(windows.current.env, original.env);
 }
 
 fn profile(name: &str, host: &str, port: &str) -> Profile {
