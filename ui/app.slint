@@ -110,6 +110,8 @@ export component ProxyWindow inherits Window {
     min-height: 640px;
     preferred-width: 940px;
     preferred-height: 680px;
+    out property <length> startup-width: root.preferred-width;
+    out property <length> startup-height: root.preferred-height;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
     background: #f1f4fa;

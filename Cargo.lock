@@ -3650,6 +3650,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
@@ -4815,6 +4816,7 @@ name = "win-proxy-change"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "slint",

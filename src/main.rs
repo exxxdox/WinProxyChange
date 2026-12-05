@@ -9,20 +9,25 @@ fn main() {
 mod windows;
 
 #[cfg(windows)]
+mod window_position;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         cell::RefCell,
         io,
-        path::Path,
+        path::{Path, PathBuf},
         rc::Rc,
         thread::{self, JoinHandle},
         time::Duration,
     };
 
-    use slint::{ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel};
+    use slint::{
+        CloseRequestResponse, ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel,
+    };
     use win_proxy_change::{App, Profile, Scope};
 
-    use crate::windows::Windows;
+    use crate::{window_position, windows::Windows};
 
     slint::include_modules!();
 
@@ -65,9 +70,29 @@ mod desktop {
     pub fn run() -> Result<(), slint::PlatformError> {
         let ui = ProxyWindow::new()?;
         let notification = Rc::new(RefCell::new(EnvironmentNotification::default()));
-        let app = std::env::home_dir()
+        let home = std::env::home_dir();
+        let position_file = home
+            .as_deref()
+            .map(|home| config_dir(home).join("window-position.json"));
+        let app = home
+            .as_deref()
             .ok_or_else(|| io::Error::other("找不到用户主目录"))
-            .and_then(|home| open_app(&home));
+            .and_then(open_app);
+        window_position::restore(
+            ui.window(),
+            position_file.as_deref(),
+            (ui.get_startup_width(), ui.get_startup_height()),
+        );
+        if let (Ok(_), Some(path)) = (&app, position_file) {
+            // Save while the native window exists and this instance holds the configuration lock.
+            let weak = ui.as_weak();
+            ui.window().on_close_requested(move || {
+                if let Some(ui) = weak.upgrade() {
+                    window_position::save(ui.window(), &path);
+                }
+                CloseRequestResponse::HideWindow
+            });
+        }
         let _status_timer = match app {
             Ok(app) => Some(bind(&ui, app, &notification)),
             Err(error) => {
@@ -82,7 +107,11 @@ mod desktop {
     }
 
     fn open_app(home: &Path) -> io::Result<App> {
-        App::open(&home.join(".config").join("win-proxy-change"))
+        App::open(&config_dir(home))
+    }
+
+    fn config_dir(home: &Path) -> PathBuf {
+        home.join(".config").join("win-proxy-change")
     }
 
     fn bind(

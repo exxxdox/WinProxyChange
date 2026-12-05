@@ -31,6 +31,8 @@ mise run build
 
 配置文件位于 `~/.config/win-proxy-change/state.json`，其中 `~` 是当前 Windows 用户的主目录。应用启动时读取配置，点击切换或重置才会修改系统设置。环境变量操作完成后，应用会通知其他应用刷新。若通知失败，点击「重试通知」可重新广播。已打开的终端和部分应用可能需要重启。
 
+窗口首次启动时在主屏幕的可用区域居中。正常关闭窗口时，位置保存在同目录的 `window-position.json`。如果原来的位置已不在可用屏幕上，下次启动会回到主屏幕中央。
+
 ## 开源许可
 
 WinProxyChange 的自有源码采用 MIT 许可，详见 [LICENSE](../LICENSE)。Windows 界面使用 Slint，第三方组件适用各自的许可。
