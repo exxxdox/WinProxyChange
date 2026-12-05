@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalSize, StandardListViewItem, VecModel};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, StandardListViewItem, VecModel};
 
 slint::include_modules!();
 
@@ -13,6 +13,59 @@ struct LayoutPlatform(Rc<MinimalSoftwareWindow>);
 impl Platform for LayoutPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn bypass_scrollbars_do_not_cover_wrapped_text() {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    let ui = ProxyWindow::new().unwrap();
+    ui.show().unwrap();
+    adapter.set_size(LogicalSize::new(760.0, 640.0));
+
+    let empty = ui.window().take_snapshot().unwrap();
+    // Full-width glyphs make any text drawn in the scrollbar gutter easy to detect.
+    let bypass = "█".repeat(180);
+    ui.set_windows_bypass(bypass.as_str().into());
+    ui.set_no_proxy(bypass.into());
+    let filled = ui.window().take_snapshot().unwrap();
+    let stride = filled.width() as usize * 4;
+
+    for editor_left in [266, 497] {
+        let first_text_row = filled
+            .as_bytes()
+            .chunks_exact(stride)
+            .zip(empty.as_bytes().chunks_exact(stride))
+            .position(|(filled, empty)| {
+                filled[(editor_left + 12) * 4..(editor_left + 36) * 4]
+                    != empty[(editor_left + 12) * 4..(editor_left + 36) * 4]
+            })
+            .expect("bypass text is visible");
+        let gutter = editor_left + 219 - 12 - 14..editor_left + 219 - 12;
+        let has_text_in_gutter = filled
+            .as_bytes()
+            .chunks_exact(stride)
+            .skip(first_text_row)
+            .take(35)
+            .any(|row| gutter.clone().any(|x| row[x * 4] < 100));
+        assert!(
+            !has_text_in_gutter,
+            "scrollbar gutter contains text at x={editor_left}"
+        );
+
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new((editor_left + 30) as f32, (first_text_row + 10) as f32),
+            delta_x: 0.0,
+            delta_y: -12.0,
+        });
+        let scrolled = ui.window().take_snapshot().unwrap();
+        let start = (first_text_row + 4) * stride + (editor_left + 12) * 4;
+        assert_ne!(
+            &filled.as_bytes()[start..start + 48],
+            &scrolled.as_bytes()[start..start + 48],
+            "long bypass text can still scroll at x={editor_left}"
+        );
     }
 }
 

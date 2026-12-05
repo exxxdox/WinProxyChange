@@ -34,6 +34,9 @@ component BypassField inherits VerticalLayout {
     editor := TextEdit {
         height: 62px;
         wrap: char-wrap;
+        // Fluent draws its 14px scrollbar over the viewport. Wrap before its
+        // track and leave a 2px gap so text and the hovered scrollbar stay apart.
+        content-width: self.visible-width - 16px;
         placeholder-text: root.example;
         accessible-label: root.label;
 
