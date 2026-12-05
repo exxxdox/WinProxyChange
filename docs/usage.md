@@ -17,7 +17,7 @@ mise run build
 
 ## 发布 Windows 版本
 
-将要发布的提交推送到 `main`，再为该提交推送一个以 `v` 开头的标签，例如 `v0.1.0`。GitHub Actions 会检查标签指向的提交是否在 `main` 历史中，然后在 Windows x64 上按 `mise.lock` 安装工具链，并用与本地相同的 `mise run test` 和 `mise run build` 完成测试与构建。两步都成功后，对应的 GitHub Release 会提供 `win-proxy-change.exe` 下载。
+为要发布的提交推送一个以 `v` 开头的标签，例如 `v0.1.0`。GitHub Actions 会在 Windows x64 上按 `mise.lock` 安装工具链，并用与本地相同的 `mise run test` 和 `mise run build` 完成测试与构建。两步都成功后，对应的 GitHub Release 会提供 `win-proxy-change.exe` 下载。
 
 ## 使用
 

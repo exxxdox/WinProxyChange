@@ -12,30 +12,13 @@ jobs:
     if: github.event.deleted == false
     runs-on: windows-2025
     steps:
-      # Fetch the tagged source and the full history for the ancestry check.
+      # Check out the source at the pushed tag.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      # Only tags that point to commits in main history can publish a release.
-      - name: Check tag ancestry
-        id: main
-        shell: pwsh
-        run: |
-          # Tag events have no branch filter. Check the tagged commit against main.
-          $PSNativeCommandUseErrorActionPreference = $false
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          switch ($LASTEXITCODE) {
-            0 { 'eligible=true' >> $env:GITHUB_OUTPUT }
-            1 { Write-Host 'This tag is outside main history. Skipping release.' }
-            default { throw "Could not check main ancestry (git exit $LASTEXITCODE)." }
-          }
-          exit 0
 
       # Install the pinned mise CLI and the Rust toolchain from the project lockfile.
       - name: Set up mise
-        if: steps.main.outputs.eligible == 'true'
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5 # v5.0.0
         with:
           version: '2026.12.0'
@@ -45,17 +28,14 @@ jobs:
 
       # Run the same Windows test suite as local development before building.
       - name: Test on Windows
-        if: steps.main.outputs.eligible == 'true'
         run: mise run test
 
       # Produce the release executable using the shared build task.
       - name: Build release executable
-        if: steps.main.outputs.eligible == 'true'
         run: mise run build
 
       # Create the GitHub Release and attach the executable after the previous steps succeed.
       - name: Publish GitHub Release
-        if: steps.main.outputs.eligible == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

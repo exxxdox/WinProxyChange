@@ -23,4 +23,4 @@ Add or update a failing test before changing behavior. Use descriptive `snake_ca
 
 ## Commits and Pull Requests
 
-Make one verified logical change per commit. Use concise English imperative subjects, such as `Remember the Windows app window position`. Target `main` and use a merge commit when integrating branches. In a pull request, explain the change, report verification, link related issues when available, and include screenshots for visible UI changes. Version tags such as `v0.1.0` trigger the Windows release workflow for commits in `main` history.
+Make one verified logical change per commit. Use concise English imperative subjects, such as `Remember the Windows app window position`. Target `main` and use a merge commit when integrating branches. In a pull request, explain the change, report verification, link related issues when available, and include screenshots for visible UI changes. Pushing a tag that starts with `v`, such as `v0.1.0`, triggers the Windows release workflow.
