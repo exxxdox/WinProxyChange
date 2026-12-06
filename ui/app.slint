@@ -71,7 +71,7 @@ component BypassField inherits VerticalLayout {
     spacing: 5px;
     FieldLabel { text: root.label; }
     editor := TextEdit {
-        height: 64px;
+        height: 128px;
         wrap: char-wrap;
         // Fluent draws its scrollbar on top of the viewport.
         content-width: self.visible-width - 16px;
@@ -153,9 +153,10 @@ export component ProxyWindow inherits Window {
     // Winit reads the window icon from Slint's embedded image at startup.
     icon: @image-url("app-icon.png");
     min-width: 760px;
-    min-height: 640px;
+    // Leave room for the taller bypass editors and the footer actions.
+    min-height: 704px;
     preferred-width: 940px;
-    preferred-height: 680px;
+    preferred-height: 744px;
     out property <length> startup-width: root.preferred-width;
     out property <length> startup-height: root.preferred-height;
     default-font-family: "Microsoft YaHei UI";

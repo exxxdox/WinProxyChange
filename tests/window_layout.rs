@@ -22,7 +22,7 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
     let ui = ProxyWindow::new().unwrap();
     ui.show().unwrap();
-    adapter.set_size(LogicalSize::new(760.0, 640.0));
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
     ui.set_ready(true);
     ui.set_profiles(
         Rc::new(VecModel::from(
@@ -124,7 +124,7 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
     slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
     let ui = ProxyWindow::new().unwrap();
     ui.show().unwrap();
-    adapter.set_size(LogicalSize::new(760.0, 640.0));
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
 
     let empty = ui.window().take_snapshot().unwrap();
     // Full-width glyphs make any text drawn in the scrollbar gutter easy to detect.
@@ -135,7 +135,13 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
     let stride = filled.width() as usize * 4;
 
     // The two bypass fields share the editor panel at its minimum width.
-    for editor_left in [236, 486] {
+    for (editor_left, editor_value) in [
+        (
+            236,
+            ProxyWindow::get_windows_bypass as fn(&ProxyWindow) -> _,
+        ),
+        (486, ProxyWindow::get_no_proxy),
+    ] {
         let first_text_row = filled
             .as_bytes()
             .chunks_exact(stride)
@@ -169,6 +175,19 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
             &scrolled.as_bytes()[start..start + 48],
             "long bypass text can still scroll at x={editor_left}"
         );
+
+        // Check that the extra height is part of the editable area at minimum window size.
+        click(
+            &ui,
+            (editor_left + 30) as f32,
+            (first_text_row + 100) as f32,
+        );
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+        assert!(
+            editor_value(&ui).contains('A'),
+            "bypass editor is too short at x={editor_left}"
+        );
     }
 }
 
@@ -199,7 +218,7 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         ui.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        for (width, height) in [(760.0, 640.0), (940.0, 680.0)] {
+        for (width, height) in [(760.0, 704.0), (940.0, 744.0)] {
             adapter.set_size(LogicalSize::new(width, height));
             ui.set_message("".into());
             let before = footer_top(&ui);
@@ -240,7 +259,7 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         ui.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        adapter.set_size(LogicalSize::new(760.0, 640.0));
+        adapter.set_size(LogicalSize::new(760.0, 704.0));
         ui.set_environment_needs_recovery(true);
         ui.set_message("已关闭系统代理。".into());
         ui.set_notification_error("通知其他应用刷新环境变量失败，请重试。".into());
@@ -256,16 +275,16 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
         };
         // Both buttons should fit with the footer's bottom padding still visible.
         assert!(
-            feedback_at(615.0),
+            feedback_at(679.0),
             "footer was clipped at scale {scale_factor}"
         );
         assert!(
-            !feedback_at(625.0),
+            !feedback_at(689.0),
             "footer overflowed at scale {scale_factor}"
         );
         calls.set((0, 0));
-        click(&ui, 582.0, 588.0);
-        click(&ui, 692.0, 588.0);
+        click(&ui, 582.0, 652.0);
+        click(&ui, 692.0, 652.0);
         assert_eq!(calls.get(), (1, 1), "at scale {scale_factor}");
     }
 }
@@ -281,7 +300,7 @@ fn creating_a_profile_focuses_the_name_field() {
     ui.set_selected(0);
     let weak = ui.as_weak();
     ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
-    adapter.set_size(LogicalSize::new(760.0, 640.0));
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
 
     click(&ui, 114.0, 279.0);
     assert_eq!(ui.get_selected(), -1);
