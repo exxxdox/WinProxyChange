@@ -148,6 +148,16 @@ component StatusCard inherits Rectangle {
 
 export enum ApplyScope { system, environment, both }
 
+component WindowContent inherits FocusScope {
+    focus-on-tab-navigation: false;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        @children
+    }
+}
+
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
     // Winit reads the window icon from Slint's embedded image at startup.
@@ -162,6 +172,7 @@ export component ProxyWindow inherits Window {
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
     background: Theme.canvas;
+    forward-focus: content;
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
@@ -209,9 +220,15 @@ export component ProxyWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        padding: 20px;
-        spacing: 12px;
+    content := WindowContent {
+        // Capture Esc before editors handle it and use the normal window close callback.
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
 
         HorizontalLayout {
             height: 42px;

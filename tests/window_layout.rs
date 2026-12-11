@@ -290,6 +290,46 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
 }
 
 #[test]
+fn escape_requests_normal_window_close_with_or_without_an_active_editor() {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    let ui = ProxyWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.set_ready(true);
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+
+    let close_requests = Rc::new(Cell::new(0));
+    let calls = close_requests.clone();
+    ui.window().on_close_requested(move || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+
+    let press_escape = || {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    };
+    press_escape();
+    assert_eq!(close_requests.get(), 1);
+    assert!(ui.window().is_visible());
+
+    click(&ui, 114.0, 279.0);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+    assert_eq!(ui.get_profile_name(), "A");
+    assert_eq!(close_requests.get(), 1);
+
+    press_escape();
+    assert_eq!(close_requests.get(), 2);
+    assert!(!ui.window().is_visible());
+}
+
+#[test]
 fn creating_a_profile_focuses_the_name_field() {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
