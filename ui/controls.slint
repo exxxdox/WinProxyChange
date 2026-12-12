@@ -36,10 +36,11 @@ export component Action inherits Rectangle {
     private property <color> ink: !enabled ? #8692a6 : solid ? white
         : emphasis == Emphasis.danger ? Theme.error-ink
         : emphasis == Emphasis.soft ? Theme.accent : Theme.ink;
-    private property <color> fill: !enabled ? #f1f4f8
+    // Reserve the persistent blue fill for the selected profile in the sidebar.
+    private property <color> fill: emphasis == Emphasis.soft ? transparent
+        : !enabled ? #f1f4f8
         : emphasis == Emphasis.primary ? Theme.accent
         : emphasis == Emphasis.destructive ? #bf3046
-        : emphasis == Emphasis.soft ? Theme.soft
         : quiet ? transparent : Theme.surface;
 
     height: 36px;
@@ -51,6 +52,7 @@ export component Action inherits Rectangle {
         : emphasis == Emphasis.normal && enabled ? #cad4e4 : transparent;
     background: !enabled ? fill : pointer.pressed ? (solid ? fill.darker(20%) : #dae4f8)
         : pointer.has-hover ? (solid ? fill.darker(10%)
+            : emphasis == Emphasis.soft ? Theme.soft
             : emphasis == Emphasis.danger ? Theme.error-surface : #e1eaff) : fill;
     forward-focus: keyboard;
     accessible-role: button;
@@ -75,6 +77,7 @@ export component Action inherits Rectangle {
             text: root.text;
             vertical-alignment: center;
             color: root.ink;
+            font-size: root.emphasis == Emphasis.soft ? 13px : 14px;
             font-weight: root.solid || root.emphasis == Emphasis.soft ? 600 : 400;
             accessible-role: none;
         }

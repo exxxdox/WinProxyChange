@@ -659,6 +659,36 @@ fn new_profile_action_is_centered_in_the_sidebar_header_button() {
 }
 
 #[test]
+fn new_profile_action_only_fills_on_hover_and_keeps_keyboard_focus_visible() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(940.0, 660.0));
+    ui.set_ready(true);
+    // Sample the left padding, clear of the plus icon and the focus outline.
+    let pixel = |x: usize| {
+        let image = ui.window().take_snapshot().unwrap();
+        let offset = (204 * image.width() as usize + x) * 4;
+        image.as_bytes()[offset..offset + 3].to_vec()
+    };
+    let move_to = |x| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, 204.0),
+        });
+    };
+    assert_eq!(pixel(131), [255, 255, 255]);
+    move_to(131.0);
+    assert_eq!(pixel(131), [235, 241, 255]);
+    ui.set_dirty(true);
+    assert_eq!(pixel(131), [255, 255, 255]);
+    move_to(210.0);
+    ui.set_dirty(false);
+    for _ in 0..4 {
+        press_key(&ui, Key::Tab);
+    }
+    assert_eq!(pixel(131), [255, 255, 255]);
+    assert_eq!(pixel(128), [21, 56, 136]);
+}
+
+#[test]
 fn creating_a_profile_focuses_the_name_field() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);
