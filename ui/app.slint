@@ -514,13 +514,16 @@ export component ProxyWindow inherits Window {
                 }
             }
 
-            HorizontalLayout {
-                spacing: 12px;
+            panels := HorizontalLayout {
                 vertical-stretch: 1;
-                Panel {
-                    width: 188px;
+                sidebar := Panel {
+                    // Keep the user's width when the window temporarily shrinks.
+                    width: min(divider.requested-width, divider.limit);
                     VerticalLayout {
-                        padding: 14px;
+                        // Reserve name space even with both scope badges and a scrollbar.
+                        padding-left: min(14px, (sidebar.width - 152px) / 2);
+                        padding-right: self.padding-left;
+                        padding-bottom: 14px;
                         padding-top: 16px;
                         spacing: 10px;
                         HorizontalLayout {
@@ -532,31 +535,35 @@ export component ProxyWindow inherits Window {
                                 font-size: 16px;
                                 horizontal-stretch: 0;
                             }
-                            Rectangle {
+                            HorizontalLayout {
                                 horizontal-stretch: 1;
-                                min-width: 0px;
-                                height: 20px;
-                                y: (parent.height - self.height) / 2;
-                                background: Theme.canvas;
-                                border-radius: 7px;
-                                Text {
-                                    width: parent.width;
-                                    text: root.profiles.length > 99 ? "99+" : root.profiles.length;
-                                    color: Theme.muted;
-                                    font-size: root.profiles.length > 99 ? 10px : 12px;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: center;
-                                    overflow: elide;
-                                    accessible-label: "共 " + root.profiles.length + " 个配置";
+                                alignment: start;
+                                Rectangle {
+                                    width: 19px;
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.canvas;
+                                    border-radius: 7px;
+                                    Text {
+                                        width: parent.width;
+                                        text: root.profiles.length > 99 ? "99+" : root.profiles.length;
+                                        color: Theme.muted;
+                                        font-size: root.profiles.length > 99 ? 10px : 12px;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                        accessible-label: "共 " + root.profiles.length + " 个配置";
+                                    }
                                 }
                             }
                             // Keep creation beside the list title and leave the full row for profiles.
                             Action {
-                                width: 67px;
+                                // Drop only the decorative plus when the list is narrowed.
+                                width: sidebar.width < 188px ? 47px : 67px;
                                 height: 32px;
                                 y: (parent.height - self.height) / 2;
                                 text: "新建";
-                                icon: @image-url("icons/plus.svg");
+                                icon: sidebar.width < 188px ? @image-url("") : @image-url("icons/plus.svg");
                                 accessible-label: "新建配置";
                                 emphasis: Emphasis.soft;
                                 enabled: root.ready && !root.dirty;
@@ -617,7 +624,27 @@ export component ProxyWindow inherits Window {
                     }
                 }
 
-                Panel {
+                divider := TouchArea {
+                    width: 12px;
+                    property <length> requested-width: 188px;
+                    property <length> limit: panels.width - self.width - details.min-width;
+                    mouse-cursor: ew-resize;
+                    moved => {
+                        if self.pressed {
+                            // Pointer coordinates move with the divider, so use the visible width.
+                            self.requested-width = clamp(sidebar.width + self.mouse-x - self.pressed-x,
+                                168px, self.limit);
+                        }
+                    }
+                    Rectangle {
+                        width: 4px;
+                        height: 48px;
+                        border-radius: 2px;
+                        background: divider.pressed || divider.has-hover ? Theme.accent : Theme.muted.with-alpha(45%);
+                    }
+                }
+
+                details := Panel {
                     horizontal-stretch: 1;
                     VerticalLayout {
                         padding: 16px;

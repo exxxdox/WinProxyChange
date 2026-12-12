@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, StandardListViewItem, VecModel};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, StandardListViewItem, VecModel};
 
 slint::include_modules!();
 
@@ -221,6 +221,108 @@ fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
         button: PointerEventButton::Left,
     });
     click(&ui, 115.0, FIRST_ROW_Y + ROW_HEIGHT);
+}
+
+#[test]
+fn dragging_the_divider_resizes_both_panels_and_preserves_the_draft() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(940.0, 704.0));
+    ui.set_ready(true);
+    ui.set_profile_name("Draft".into());
+    ui.set_dirty(true);
+
+    // Locate the gap between the panel borders just below the two titles.
+    let divider = || {
+        let image = ui.window().take_snapshot().unwrap();
+        let stride = image.width() as usize * 4;
+        let row = &image.as_bytes()[224 * stride..225 * stride];
+        let canvas = &row[..4];
+        let mut gap = (100..500).filter(|x| &row[x * 4..x * 4 + 4] == canvas);
+        let left = gap.next().expect("panels are separated");
+        assert_eq!(gap.next_back(), Some(left + 11));
+        (left + 6) as f32
+    };
+    let position = |x| LogicalPosition::new(x, FIRST_ROW_Y);
+    let press = |x| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: position(x),
+            button: PointerEventButton::Left,
+        })
+    };
+    let drag = |x| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: position(x),
+        })
+    };
+    let release = |x| {
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: position(x),
+            button: PointerEventButton::Left,
+        })
+    };
+
+    let start = divider();
+    press(start + 3.0);
+    drag(start + 43.0);
+    assert_eq!(divider(), start + 40.0);
+    drag(start + 123.0);
+    release(start + 123.0);
+    drag(start);
+    assert_eq!(divider(), start + 120.0);
+
+    // Resizing the window must leave room for all three connection fields.
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    let limit = divider();
+    assert!(limit > start && limit + 6.0 + 464.0 <= 740.0);
+    press(limit);
+    drag(730.0);
+    assert_eq!(divider(), limit);
+    drag(10.0);
+    release(10.0);
+    assert!((194.0..start).contains(&divider()));
+    assert!(ui.get_dirty());
+    assert_eq!(ui.get_profile_name(), "Draft");
+}
+
+#[test]
+fn narrow_sidebar_keeps_badged_profiles_identifiable_and_new_reachable() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    ui.set_ready(true);
+    ui.set_selected(1);
+    ui.set_system_profile(0);
+    ui.set_environment_profile(0);
+    let profiles = Rc::new(VecModel::from(vec![
+        StandardListViewItem::from("办公网络");
+        20
+    ]));
+    ui.set_profiles(profiles.clone().into());
+    ui.window().take_snapshot().unwrap();
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: LogicalPosition::new(214.0, FIRST_ROW_Y),
+        button: PointerEventButton::Left,
+    });
+    let position = LogicalPosition::new(10.0, FIRST_ROW_Y);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+
+    // Both scope badges, the drag grip and the scrollbar compete with the name.
+    let before = ui.window().take_snapshot().unwrap();
+    profiles.set_row_data(0, StandardListViewItem::from("家庭网络"));
+    let after = ui.window().take_snapshot().unwrap();
+    assert!(
+        before.as_bytes() != after.as_bytes(),
+        "only an ellipsis is visible"
+    );
+
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+    click(&ui, 150.0, 204.0);
+    assert_eq!(ui.get_selected(), -1);
 }
 
 #[test]
