@@ -17,9 +17,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # Install the pinned mise CLI and the Rust toolchain from the project lockfile.
+      # Use PowerShell-based ZIP extraction because Windows runners may lack unzip.
       - name: Set up mise
-        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5 # v5.0.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: '2026.12.0'
           install_args: --locked
