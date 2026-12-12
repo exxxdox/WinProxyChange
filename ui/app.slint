@@ -1,4 +1,5 @@
-import { LineEdit, ScrollView, StandardListView, TextEdit } from "std-widgets.slint";
+import { LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { ProfileList } from "profile-list.slint";
 import { Action, Emphasis, Panel, Theme } from "controls.slint";
 
 component SectionTitle inherits Text {
@@ -185,6 +186,8 @@ export component ProxyWindow inherits Window {
     // Limit recovery to its own settings store and serialize environment broadcasts.
     private property <bool> can-change-settings: root.ready && !root.notifying;
     private property <bool> can-apply: root.can-change-settings && root.selected >= 0 && !root.dirty;
+    private property <bool> can-apply-both: root.can-apply && !root.system-needs-recovery
+        && !root.environment-needs-recovery;
     private property <string> recovery-message: root.system-needs-recovery && root.environment-needs-recovery
         ? "上次系统代理和环境变量更新中断，请核对上方的当前状态。"
         : root.system-needs-recovery ? "上次系统代理更新中断，请核对上方的当前状态。"
@@ -201,14 +204,6 @@ export component ProxyWindow inherits Window {
         : "切换环境变量后，已打开的终端可能需要重启。";
     pure function join-lines(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : first + "\n" + second;
-    }
-
-    changed selected => {
-        if root.selected < 0 {
-            profile-list.current-item = -1;
-        } else {
-            profile-list.set-current-item(root.selected);
-        }
     }
 
     function new-profile() {
@@ -252,7 +247,8 @@ export component ProxyWindow inherits Window {
                 return accept;
             }
             if event.text == Key.Escape {
-                if !event.repeat { root.close(); }
+                if profile-list.dragging { profile-list.cancel(); }
+                else if !event.repeat { root.close(); }
                 return accept;
             }
             if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
@@ -381,85 +377,25 @@ export component ProxyWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        Rectangle {
+                        profile-list := ProfileList {
                             visible: root.profiles.length > 0;
                             vertical-stretch: root.profiles.length > 0 ? 1 : 0;
                             preferred-height: 0px;
-                            clip: true;
-                            profile-list := StandardListView {
-                                width: parent.width;
-                                height: parent.height;
-                                model: root.profiles;
-                                enabled: root.ready && !root.dirty;
-                                accessible-label: "已保存的代理配置";
-                                property <int> drag-from: -1;
-                                property <int> drag-target: -1;
-                                property <length> drag-start-y;
-                                property <bool> dragging;
-                                property <length> row-height: root.profiles.length > 0
-                                    ? self.content-height / root.profiles.length : 0px;
-
-                                pure function drop-index(position: Point) -> int {
-                                    if self.row-height <= 0px || position.x < 0px || position.x >= self.visible-width
-                                        || position.y < 0px || position.y >= self.visible-height {
-                                        return -1;
-                                    }
-                                    let index = floor((position.y - self.content-y) / self.row-height);
-                                    return index >= 0 && index < root.profiles.length ? index : -1;
-                                }
-
-                                current-item-changed(index) => {
-                                    if index == root.selected { return; }
-                                    // The native row emits clicked before pointer up when dropped back on itself.
-                                    if !self.enabled || self.dragging {
-                                        self.current-item = root.selected;
-                                    } else {
-                                        root.select-profile(index);
-                                    }
-                                }
-
-                                item-pointer-event(index, event, position) => {
-                                    // Keep the standard row in place while it holds pointer capture.
-                                    if !self.enabled || event.kind == PointerEventKind.cancel {
-                                        self.drag-from = -1;
-                                        self.drag-target = -1;
-                                        self.dragging = false;
-                                    } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                                        self.drag-from = index;
-                                        self.drag-start-y = position.y;
-                                        self.dragging = false;
-                                    } else if event.kind == PointerEventKind.move && self.drag-from >= 0 {
-                                        self.dragging = self.dragging || abs(position.y - self.drag-start-y) >= 5px;
-                                        self.drag-target = self.dragging ? self.drop-index(position) : -1;
-                                    } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                                        let from = self.drag-from;
-                                        let to = self.dragging ? self.drop-index(position) : -1;
-                                        self.drag-from = -1;
-                                        self.drag-target = -1;
-                                        self.dragging = false;
-                                        if from >= 0 && to >= 0 && from != to {
-                                            root.move-profile(from, to);
-                                        }
-                                    }
-                                }
-                            }
-                            Rectangle {
-                                visible: profile-list.drag-target >= 0 && profile-list.drag-target != profile-list.drag-from;
-                                x: 2px;
-                                y: max(0px, min(parent.height - self.height, profile-list.content-y
-                                    + profile-list.row-height * (profile-list.drag-target
-                                        + (profile-list.drag-target > profile-list.drag-from ? 1 : 0))));
-                                width: parent.width - 16px;
-                                height: 2px;
-                                border-radius: 1px;
-                                background: Theme.accent;
-                            }
+                            model: root.profiles;
+                            selected: root.selected;
+                            enabled: root.ready && !root.dirty && root.confirmation == Confirmation.none;
+                            can-activate: root.can-apply-both;
+                            select-row(index) => { root.select-profile(index); }
+                            activate-row => { root.apply-profile(ApplyScope.both); }
+                            move-row(from, to) => { root.move-profile(from, to); }
                         }
-                        if root.profiles.length > 1 : Text {
-                            text: "上下拖动配置可排序";
+                        if root.profiles.length > 0 : Text {
+                            text: profile-list.dragging ? (profile-list.target < 0
+                                ? "松开取消排序" : "松开放到第 " + (profile-list.target + 1) + " 位")
+                                : root.profiles.length > 1 ? "双击同时应用 · 拖动排序" : "双击同时应用";
                             horizontal-alignment: center;
                             font-size: 12px;
-                            color: Theme.muted;
+                            color: profile-list.dragging ? Theme.accent : Theme.muted;
                         }
                     }
                 }
@@ -581,7 +517,7 @@ export component ProxyWindow inherits Window {
                                 icon: @image-url("icons/layers.svg");
                                 text: "同时应用";
                                 emphasis: Emphasis.primary;
-                                enabled: root.can-apply && !root.system-needs-recovery && !root.environment-needs-recovery;
+                                enabled: root.can-apply-both;
                                 clicked => { root.apply-profile(ApplyScope.both); }
                             }
                         }

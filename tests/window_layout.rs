@@ -79,6 +79,100 @@ fn shortcuts_respect_unsaved_edits_and_focus_the_new_profile() {
 }
 
 #[test]
+fn double_click_applies_the_clicked_profile_once_and_obeys_both_scope_guards() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    ui.set_ready(true);
+    ui.set_profiles(
+        Rc::new(VecModel::from(
+            ["Office", "Home"].map(StandardListViewItem::from).to_vec(),
+        ))
+        .into(),
+    );
+    ui.set_selected(1);
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+    let applications = Rc::new(Cell::new(0));
+    let calls = applications.clone();
+    let weak = ui.as_weak();
+    ui.on_apply_profile(move |scope| {
+        assert_eq!(scope, ApplyScope::Both);
+        assert_eq!(weak.unwrap().get_selected(), 0);
+        calls.set(calls.get() + 1);
+    });
+    ui.window().take_snapshot().unwrap();
+    let pick = || click(&ui, 100.0, 288.0);
+    pick();
+    assert_eq!(ui.get_selected(), 0);
+    assert_eq!(applications.get(), 0);
+    pick();
+    assert_eq!(applications.get(), 1);
+    for guard in [
+        ProxyWindow::set_system_needs_recovery as fn(&ProxyWindow, bool),
+        ProxyWindow::set_environment_needs_recovery,
+        ProxyWindow::set_notifying,
+        ProxyWindow::set_dirty,
+    ] {
+        guard(&ui, true);
+        pick();
+        pick();
+        guard(&ui, false);
+        assert_eq!(applications.get(), 1);
+    }
+    // A blocked click cannot arm the next single click as a simultaneous apply.
+    ui.set_notifying(true);
+    click(&ui, 70.0, 290.0);
+    ui.set_notifying(false);
+    click(&ui, 70.0, 290.0);
+    assert_eq!(applications.get(), 1);
+}
+
+#[test]
+fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    ui.set_ready(true);
+    ui.set_profiles(
+        Rc::new(VecModel::from_iter((0..20).map(|i| {
+            StandardListViewItem::from(format!("Profile {i}").as_str())
+        })))
+        .into(),
+    );
+    ui.set_selected(0);
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+    ui.on_apply_profile(|_| panic!("unexpected application while browsing"));
+    ui.window().take_snapshot().unwrap();
+    click(&ui, 90.0, 290.0);
+    press_key(&ui, Key::DownArrow);
+    assert_eq!(ui.get_selected(), 1);
+    press_key(&ui, Key::End);
+    assert_eq!(ui.get_selected(), 19);
+    press_key(&ui, Key::Home);
+    assert_eq!(ui.get_selected(), 0);
+    ui.window().take_snapshot().unwrap();
+    // Two nearby clicks straddling a row boundary are two separate selections.
+    click(&ui, 65.0, 310.0);
+    click(&ui, 65.0, 314.0);
+    assert_eq!(ui.get_selected(), 1);
+    let position = LogicalPosition::new(115.0, 334.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(150.0, 334.0),
+    });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    click(&ui, 115.0, 334.0);
+}
+
+#[test]
 fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     let (ui, adapter) = test_window();
     adapter.set_size(LogicalSize::new(760.0, 704.0));
@@ -92,6 +186,7 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
         .into(),
     );
     ui.set_selected(1);
+    ui.on_apply_profile(|_| panic!("a drag must never apply proxy settings"));
     let selection = Rc::new(Cell::new(None));
     let picked = selection.clone();
     ui.on_select_profile(move |index| picked.set(Some(index)));
@@ -118,7 +213,7 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     };
     ui.window().take_snapshot().unwrap();
 
-    let (first, last) = (288.0, 368.0);
+    let (first, last) = (290.0, 378.0);
     press(first);
     release(110.0, first);
     assert_eq!(selection.replace(None), Some(0));
@@ -139,10 +234,22 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     release(110.0, last);
     assert_eq!(moves.get(), None);
     assert_eq!(selection.get(), None);
+    // A drag back to the starting row cannot be the first half of a double-click.
+    ui.set_selected(2);
+    click(&ui, 110.0, last);
+    assert_eq!(moves.get(), None);
+    ui.set_selected(1);
 
     press(first);
     hover(260.0, last);
     release(260.0, last);
+    assert_eq!(moves.get(), None);
+
+    press(first);
+    hover(110.0, last);
+    press_key(&ui, Key::Escape);
+    release(110.0, last);
+    assert!(ui.window().is_visible());
     assert_eq!(moves.get(), None);
 
     press(first);
