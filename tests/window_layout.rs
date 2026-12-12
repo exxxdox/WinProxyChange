@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, StandardListViewItem, VecModel};
 
 slint::include_modules!();
@@ -16,12 +16,71 @@ impl Platform for LayoutPlatform {
     }
 }
 
-#[test]
-fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
+fn test_window() -> (ProxyWindow, Rc<MinimalSoftwareWindow>) {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
     let ui = ProxyWindow::new().unwrap();
     ui.show().unwrap();
+    (ui, adapter)
+}
+
+fn press_key(ui: &ProxyWindow, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
+fn shortcut(ui: &ProxyWindow, letter: &str) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: letter.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: letter.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+#[test]
+fn shortcuts_respect_unsaved_edits_and_focus_the_new_profile() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("Office")])).into());
+    ui.set_selected(0);
+    let saves = Rc::new(Cell::new(0));
+    let saved = saves.clone();
+    ui.on_save_profile(move || saved.set(saved.get() + 1));
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+
+    shortcut(&ui, "s");
+    assert_eq!(saves.get(), 0);
+    ui.set_dirty(true);
+    shortcut(&ui, "n");
+    assert_eq!(ui.get_selected(), 0);
+    shortcut(&ui, "s");
+    assert_eq!(saves.get(), 1);
+    ui.set_dirty(false);
+    shortcut(&ui, "n");
+    assert_eq!(ui.get_selected(), -1);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+    assert_eq!(ui.get_profile_name(), "A");
+    assert!(ui.get_dirty());
+    shortcut(&ui, "s");
+    assert_eq!(saves.get(), 2);
+    assert_eq!(ui.get_profile_name(), "A");
+}
+
+#[test]
+fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
+    let (ui, adapter) = test_window();
     adapter.set_size(LogicalSize::new(760.0, 704.0));
     ui.set_ready(true);
     ui.set_profiles(
@@ -59,7 +118,7 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     };
     ui.window().take_snapshot().unwrap();
 
-    let (first, last) = (325.0, 405.0);
+    let (first, last) = (288.0, 368.0);
     press(first);
     release(110.0, first);
     assert_eq!(selection.replace(None), Some(0));
@@ -120,15 +179,13 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
 
 #[test]
 fn bypass_scrollbars_do_not_cover_wrapped_text() {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
-    let ui = ProxyWindow::new().unwrap();
-    ui.show().unwrap();
+    let (ui, adapter) = test_window();
+    ui.set_ready(true);
     adapter.set_size(LogicalSize::new(760.0, 704.0));
 
     let empty = ui.window().take_snapshot().unwrap();
     // Full-width glyphs make any text drawn in the scrollbar gutter easy to detect.
-    let bypass = "█".repeat(180);
+    let bypass = "█".repeat(480);
     ui.set_windows_bypass(bypass.as_str().into());
     ui.set_no_proxy(bypass.into());
     let filled = ui.window().take_snapshot().unwrap();
@@ -176,11 +233,11 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
             "long bypass text can still scroll at x={editor_left}"
         );
 
-        // Check that the extra height is part of the editable area at minimum window size.
+        // The taller window should offer more editing space, including below 128 px.
         click(
             &ui,
             (editor_left + 30) as f32,
-            (first_text_row + 100) as f32,
+            (first_text_row + 150) as f32,
         );
         ui.window()
             .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
@@ -193,10 +250,7 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
 
 #[test]
 fn applying_both_keeps_the_form_in_place_during_notification() {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
-    let ui = ProxyWindow::new().unwrap();
-    ui.show().unwrap();
+    let (ui, adapter) = test_window();
     ui.set_ready(true);
     ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("本机代理")])).into());
     ui.set_selected(0);
@@ -218,7 +272,7 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         ui.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        for (width, height) in [(760.0, 704.0), (940.0, 744.0)] {
+        for (width, height) in [(760.0, 560.0), (940.0, 660.0), (940.0, 744.0)] {
             adapter.set_size(LogicalSize::new(width, height));
             ui.set_message("".into());
             let before = footer_top(&ui);
@@ -239,10 +293,7 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
 
 #[test]
 fn recovery_and_notification_actions_fit_at_minimum_height() {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
-    let ui = ProxyWindow::new().unwrap();
-    ui.show().unwrap();
+    let (ui, adapter) = test_window();
     ui.set_ready(true);
     let calls = Rc::new(Cell::new((0, 0)));
     let recovery_calls = calls.clone();
@@ -259,7 +310,7 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         ui.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        adapter.set_size(LogicalSize::new(760.0, 704.0));
+        adapter.set_size(LogicalSize::new(760.0, 560.0));
         ui.set_environment_needs_recovery(true);
         ui.set_message("已关闭系统代理。".into());
         ui.set_notification_error("通知其他应用刷新环境变量失败，请重试。".into());
@@ -275,66 +326,204 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
         };
         // Both buttons should fit with the footer's bottom padding still visible.
         assert!(
-            feedback_at(679.0),
+            feedback_at(546.0),
             "footer was clipped at scale {scale_factor}"
         );
         assert!(
-            !feedback_at(689.0),
+            !feedback_at(552.0),
             "footer overflowed at scale {scale_factor}"
         );
         calls.set((0, 0));
-        click(&ui, 582.0, 652.0);
-        click(&ui, 692.0, 652.0);
+        click(&ui, 582.0, 522.0);
+        click(&ui, 692.0, 522.0);
         assert_eq!(calls.get(), (1, 1), "at scale {scale_factor}");
     }
 }
 
 #[test]
-fn escape_requests_normal_window_close_with_or_without_an_active_editor() {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
-    let ui = ProxyWindow::new().unwrap();
-    ui.show().unwrap();
+fn deleting_a_saved_profile_requires_confirmation_and_escape_cancels() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("Office")])).into());
+    ui.set_selected(0);
+    ui.set_profile_name("Office".into());
+    let deletes = Rc::new(Cell::new(0));
+    let calls = deletes.clone();
+    ui.on_delete_profile(move || calls.set(calls.get() + 1));
+    ui.window().take_snapshot().unwrap();
+    click(&ui, 687.0, 175.0);
+    assert_eq!(deletes.get(), 0);
+    press_key(&ui, Key::Escape);
+    assert!(ui.window().is_visible());
+    assert_eq!(deletes.get(), 0);
+    click(&ui, 687.0, 175.0);
+    // Enter must default to cancel. Only explicit focus on the destructive action accepts.
+    press_key(&ui, Key::Return);
+    assert_eq!(deletes.get(), 0);
+    click(&ui, 687.0, 175.0);
+    press_key(&ui, Key::Tab);
+    press_key(&ui, Key::Return);
+    assert_eq!(deletes.get(), 1);
+    click(&ui, 687.0, 175.0);
+    click(&ui, 510.0, 338.0);
+    assert_eq!(deletes.get(), 2);
+}
+
+#[test]
+fn unavailable_profile_storage_does_not_allow_unsavable_edits() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    for ready in [false, true] {
+        ui.set_ready(ready);
+        for y in [245.0, 318.0] {
+            click(&ui, 270.0, y);
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+        }
+        let expected = if ready { "A" } else { "" };
+        assert_eq!(ui.get_profile_name(), expected);
+        assert_eq!(ui.get_windows_bypass(), expected);
+        assert_eq!(ui.get_dirty(), ready);
+    }
+}
+
+#[test]
+fn saving_with_enter_keeps_window_shortcuts_available() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    ui.set_dirty(true);
+    let weak = ui.as_weak();
+    ui.on_save_profile(move || {
+        let ui = weak.unwrap();
+        ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("Office")])).into());
+        ui.set_selected(0);
+        ui.set_dirty(false);
+    });
+    let weak = ui.as_weak();
+    ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
+    // Three reset buttons and "discard" precede "save" in the tab order.
+    for _ in 0..5 {
+        press_key(&ui, Key::Tab);
+    }
+    press_key(&ui, Key::Return);
+    assert_eq!(ui.get_selected(), 0);
+    ui.window().take_snapshot().unwrap();
+    shortcut(&ui, "n");
+    assert_eq!(ui.get_selected(), -1);
+}
+
+#[test]
+fn keyboard_cannot_repeat_a_focused_action_during_notification() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    let calls = Rc::new(Cell::new(0));
+    let resets = calls.clone();
+    ui.on_reset_settings(move |_| resets.set(resets.get() + 1));
+    press_key(&ui, Key::Tab);
+    press_key(&ui, Key::Return);
+    assert_eq!(calls.get(), 1);
+    ui.set_notifying(true);
+    press_key(&ui, Key::Return);
+    press_key(&ui, Key::Space);
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn compact_scope_buttons_apply_only_to_available_destinations() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("Office")])).into());
+    ui.set_selected(0);
+    let applied = Rc::new(Cell::new(None));
+    let calls = applied.clone();
+    ui.on_apply_profile(move |scope| calls.set(Some(scope)));
+    let check = |system, environment, both| {
+        for (x, expected) in [(416.0, system), (545.0, environment), (670.0, both)] {
+            click(&ui, x, 450.0);
+            assert_eq!(applied.take(), expected, "at x={x}");
+        }
+    };
+    check(
+        Some(ApplyScope::System),
+        Some(ApplyScope::Environment),
+        Some(ApplyScope::Both),
+    );
+    ui.set_system_needs_recovery(true);
+    check(None, Some(ApplyScope::Environment), None);
+    ui.set_system_needs_recovery(false);
+    ui.set_environment_needs_recovery(true);
+    check(Some(ApplyScope::System), None, None);
+    ui.set_environment_needs_recovery(false);
+    ui.set_notifying(true);
+    check(None, None, None);
+    ui.set_notifying(false);
+    ui.set_dirty(true);
+    check(None, None, None);
+
+    // Resetting a scope is independent of the draft, but must wait for broadcasts.
+    let reset = Rc::new(Cell::new(None));
+    let calls = reset.clone();
+    ui.on_reset_settings(move |scope| calls.set(Some(scope)));
+    for (x, y, scope) in [
+        (320.0, 96.0, ApplyScope::System),
+        (685.0, 96.0, ApplyScope::Environment),
+        (680.0, 30.0, ApplyScope::Both),
+    ] {
+        ui.set_notifying(true);
+        click(&ui, x, y);
+        assert_eq!(reset.take(), None);
+        ui.set_notifying(false);
+        click(&ui, x, y);
+        assert_eq!(reset.take(), Some(scope));
+    }
+}
+
+#[test]
+fn escape_and_native_close_protect_unsaved_edits() {
+    let (ui, adapter) = test_window();
     ui.set_ready(true);
     adapter.set_size(LogicalSize::new(760.0, 704.0));
 
-    let close_requests = Rc::new(Cell::new(0));
-    let calls = close_requests.clone();
+    ui.on_save_profile(|| panic!("save shortcut escaped the confirmation dialog"));
+    ui.on_discard_profile(|| panic!("clicked through the confirmation dialog"));
+    let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
-        calls.set(calls.get() + 1);
-        if calls.get() == 1 {
+        if !weak.unwrap().invoke_allow_close() {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             slint::CloseRequestResponse::HideWindow
         }
     });
 
-    let press_escape = || {
-        ui.window().dispatch_event(WindowEvent::KeyPressed {
-            text: slint::platform::Key::Escape.into(),
-        });
-    };
-    press_escape();
-    assert_eq!(close_requests.get(), 1);
-    assert!(ui.window().is_visible());
-
-    click(&ui, 114.0, 279.0);
+    press_key(&ui, Key::Escape);
+    assert!(!ui.window().is_visible());
+    ui.show().unwrap();
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    click(&ui, 114.0, 241.0);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
     assert_eq!(ui.get_profile_name(), "A");
-    assert_eq!(close_requests.get(), 1);
-
-    press_escape();
-    assert_eq!(close_requests.get(), 2);
+    press_key(&ui, Key::Escape);
+    assert!(ui.window().is_visible());
+    click(&ui, 550.0, 204.0);
+    shortcut(&ui, "s");
+    press_key(&ui, Key::Escape);
+    assert!(ui.window().is_visible());
+    assert!(ui.get_dirty());
+    assert_eq!(ui.get_profile_name(), "A");
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(ui.window().is_visible());
+    click(&ui, 510.0, 410.0);
     assert!(!ui.window().is_visible());
 }
 
 #[test]
 fn creating_a_profile_focuses_the_name_field() {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
-    let ui = ProxyWindow::new().unwrap();
-    ui.show().unwrap();
+    let (ui, adapter) = test_window();
     ui.set_ready(true);
     ui.set_profiles(Rc::new(VecModel::from(vec![StandardListViewItem::from("本机代理")])).into());
     ui.set_selected(0);
@@ -342,7 +531,7 @@ fn creating_a_profile_focuses_the_name_field() {
     ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
     adapter.set_size(LogicalSize::new(760.0, 704.0));
 
-    click(&ui, 114.0, 279.0);
+    click(&ui, 114.0, 241.0);
     assert_eq!(ui.get_selected(), -1);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
@@ -373,7 +562,7 @@ fn footer_top(ui: &ProxyWindow) -> u32 {
         .chunks_exact(pixels.width() as usize * 4)
         .enumerate()
         .skip(pixels.height() as usize / 2)
-        .find(|(_, row)| row[x * 4..x * 4 + 4] == [232, 240, 249, 255])
+        .find(|(_, row)| row[x * 4..x * 4 + 4] == [234, 240, 252, 255])
         .map(|(y, _)| y as u32)
         .expect("status footer is visible")
 }

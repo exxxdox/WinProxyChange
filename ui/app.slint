@@ -1,23 +1,5 @@
-import { Button, LineEdit, ScrollView, StandardListView, TextEdit } from "std-widgets.slint";
-
-global Theme {
-    out property <color> canvas: #f1f5fa;
-    out property <color> surface: #ffffff;
-    out property <color> border: #d5dfe9;
-    out property <color> ink: #182b42;
-    out property <color> muted: #495e75;
-    out property <color> navy: #122b46;
-    out property <color> status-surface: #203d5b;
-    out property <color> status-border: #41617e;
-    out property <color> on-navy: #ffffff;
-    out property <color> on-navy-muted: #d1e2f5;
-    out property <color> info-surface: #e8f0f9;
-    out property <color> info-ink: #2c4f75;
-    out property <color> warning-surface: #fff4dc;
-    out property <color> warning-ink: #744914;
-    out property <color> error-surface: #fff0ef;
-    out property <color> error-ink: #902d39;
-}
+import { LineEdit, ScrollView, StandardListView, TextEdit } from "std-widgets.slint";
+import { Action, Emphasis, Panel, Theme } from "controls.slint";
 
 component SectionTitle inherits Text {
     color: Theme.ink;
@@ -32,14 +14,8 @@ component FieldLabel inherits Text {
     font-weight: 600;
 }
 
-component Panel inherits Rectangle {
-    background: Theme.surface;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.border;
-}
-
 component Field inherits VerticalLayout {
+    in property <bool> enabled <=> editor.enabled;
     in property <string> label;
     in property <string> example;
     in property <length> editor-min-width: 160px;
@@ -50,7 +26,7 @@ component Field inherits VerticalLayout {
     FieldLabel { text: root.label; }
     editor := LineEdit {
         min-width: root.editor-min-width;
-        min-height: 36px;
+        height: 38px;
         placeholder-text: root.example;
         accessible-label: root.label;
         edited => { root.edited(); }
@@ -58,7 +34,9 @@ component Field inherits VerticalLayout {
 }
 
 component BypassField inherits VerticalLayout {
+    in property <bool> enabled <=> editor.enabled;
     in property <string> label;
+    in property <string> hint;
     in property <string> example;
     in-out property <string> value <=> editor.text;
     callback edited;
@@ -67,11 +45,17 @@ component BypassField inherits VerticalLayout {
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    vertical-stretch: 0;
-    spacing: 5px;
-    FieldLabel { text: root.label; }
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 10px;
+        FieldLabel { text: root.label; }
+        Text { text: root.hint; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+    }
     editor := TextEdit {
-        height: 128px;
+        // Use extra height for editing without pushing the action bar off short screens.
+        min-height: 78px;
+        vertical-stretch: 1;
         wrap: char-wrap;
         // Fluent draws its scrollbar on top of the viewport.
         content-width: self.visible-width - 16px;
@@ -92,81 +76,76 @@ component BypassField inherits VerticalLayout {
     }
 }
 
-component StatusCard inherits Rectangle {
+component StatusCard inherits Panel {
     in property <string> label;
     in property <string> status;
+    in property <image> icon;
+    in property <color> accent;
+    in property <color> tint;
     in property <string> reset-label;
     in property <bool> reset-enabled;
     callback reset;
 
-    // Size the cards equally and keep resets stationary when status text changes.
+    // Keep the two scopes equally wide even when a long profile name wraps.
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    height: 70px;
-    background: Theme.status-surface;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.status-border;
-
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 8px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.label;
-                color: Theme.on-navy-muted;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            Text {
-                text: root.status;
-                color: Theme.on-navy;
-                font-size: 14px;
-                font-weight: 600;
-                vertical-alignment: center;
-                wrap: word-wrap;
-                overflow: elide;
-                height: 37px;
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            background: root.tint;
+            border-radius: 11px;
+            Image {
+                width: 22px;
+                height: 22px;
+                source: root.icon;
+                colorize: root.accent;
+                accessible-role: none;
             }
         }
         VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
-            // Keep Fluent button labels legible on an otherwise dark panel.
-            Button {
-                text: root.reset-label;
-                enabled: root.reset-enabled;
-                clicked => { root.reset(); }
+            spacing: 3px;
+            FieldLabel { text: root.label; }
+            Text {
+                text: root.status;
+                color: Theme.ink;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 42px;
+                vertical-alignment: center;
             }
+        }
+        Action {
+            y: (parent.height - self.height) / 2;
+            text: root.reset-label;
+            enabled: root.reset-enabled;
+            height: 32px;
+            clicked => { root.reset(); }
         }
     }
 }
 
 export enum ApplyScope { system, environment, both }
-
-component WindowContent inherits FocusScope {
-    focus-on-tab-navigation: false;
-
-    VerticalLayout {
-        padding: 20px;
-        spacing: 12px;
-        @children
-    }
-}
+enum Confirmation { none, delete, exit }
 
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
     // Winit reads the window icon from Slint's embedded image at startup.
     icon: @image-url("app-icon.png");
     min-width: 760px;
-    // Leave room for the taller bypass editors and the footer actions.
-    min-height: 704px;
+    min-height: 560px;
     preferred-width: 940px;
-    preferred-height: 744px;
+    preferred-height: 660px;
+    private property <bool> compact: root.height < 630px;
     out property <length> startup-width: root.preferred-width;
     out property <length> startup-height: root.preferred-height;
     default-font-family: "Microsoft YaHei UI";
@@ -211,6 +190,18 @@ export component ProxyWindow inherits Window {
         : root.system-needs-recovery ? "上次系统代理更新中断，请核对上方的当前状态。"
         : root.environment-needs-recovery ? "上次环境变量更新中断，请核对上方的当前状态。" : "";
     private property <bool> has-error: root.message-error || root.notification-error != "";
+    private property <Confirmation> confirmation;
+    private property <bool> editing: root.dirty || root.selected < 0;
+
+    // Do not let empty lines push the recovery or notification text below the viewport.
+    private property <string> feedback-message: root.dirty && !root.message-error
+        ? "尚未保存。按 Ctrl+S 保存配置后即可应用。"
+        : root.message != "" || root.recovery-message != "" || root.has-error || root.notifying
+        ? root.message : root.selected < 0 ? "填写名称、地址和端口，保存后即可应用。"
+        : "切换环境变量后，已打开的终端可能需要重启。";
+    pure function join-lines(first: string, second: string) -> string {
+        return first == "" ? second : second == "" ? first : first + "\n" + second;
+    }
 
     changed selected => {
         if root.selected < 0 {
@@ -220,352 +211,486 @@ export component ProxyWindow inherits Window {
         }
     }
 
-    content := WindowContent {
-        // Capture Esc before editors handle it and use the normal window close callback.
+    function new-profile() {
+        if root.ready && !root.dirty {
+            root.select-profile(-1);
+            name-field.focus();
+        }
+    }
+
+    // Both the native close button and Escape take the same route through Rust.
+    public function allow-close() -> bool {
+        if !root.dirty { return true; }
+        root.confirmation = Confirmation.exit;
+        cancel.focus();
+        return false;
+    }
+
+    function dismiss() {
+        root.confirmation = Confirmation.none;
+        content.focus();
+    }
+
+    function save-edits() {
+        // Saving replaces the edit buttons. Keep the shortcut handler in the focus chain.
+        content.focus();
+        root.save-profile();
+    }
+
+    content := FocusScope {
+        focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
+            if root.confirmation != Confirmation.none {
+                if event.text == Key.Escape {
+                    root.dismiss();
+                } else if event.text == Key.Tab {
+                    // Tab and Shift+Tab cycle between the only two active actions.
+                    if cancel.focused { confirm.focus(); } else { cancel.focus(); }
+                } else if event.text == Key.Return || event.text == Key.Space {
+                    return reject;
+                }
                 return accept;
+            }
+            if event.text == Key.Escape {
+                if !event.repeat { root.close(); }
+                return accept;
+            }
+            if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
+                if event.text == "s" || event.text == "S" {
+                    if root.ready && root.dirty && !event.repeat { root.save-edits(); }
+                    return accept;
+                }
+                if event.text == "n" || event.text == "N" {
+                    if !event.repeat { root.new-profile(); }
+                    return accept;
+                }
             }
             return reject;
         }
 
-        HorizontalLayout {
-            height: 42px;
-            spacing: 12px;
-            Image {
-                width: 36px;
-                height: 36px;
-                y: (parent.height - self.height) / 2;
-                source: @image-url("app-icon.png");
-                accessible-role: none;
-            }
-            SectionTitle {
-                text: "Windows 代理切换";
-                font-size: 25px;
-            }
-        }
-
-        Rectangle {
-            background: Theme.navy;
-            border-radius: 12px;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
-                HorizontalLayout {
-                    SectionTitle {
-                        text: "当前代理";
-                        color: Theme.on-navy;
-                        horizontal-stretch: 1;
-                    }
-                    Button {
-                        text: "清除全部";
-                        enabled: root.can-change-settings;
-                        clicked => { root.reset-settings(ApplyScope.both); }
-                    }
+        VerticalLayout {
+            // Size from the window only. Compact spacing must not feed back into its height.
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            padding: 20px;
+            padding-top: root.compact ? 12px : 20px;
+            padding-bottom: self.padding-top;
+            spacing: root.compact ? 10px : 14px;
+            HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                Image {
+                    width: 36px;
+                    height: 36px;
+                    source: @image-url("app-icon.png");
+                    accessible-role: none;
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    StatusCard {
-                        label: "系统代理";
-                        status: root.system-status;
-                        reset-label: "关闭系统代理";
-                        reset-enabled: root.can-change-settings;
-                        reset => { root.reset-settings(ApplyScope.system); }
-                    }
-                    StatusCard {
-                        label: "环境变量";
-                        status: root.environment-status;
-                        reset-label: "删除环境变量";
-                        reset-enabled: root.can-change-settings;
-                        reset => { root.reset-settings(ApplyScope.environment); }
-                    }
+                SectionTitle {
+                    text: "Windows 代理切换";
+                    font-size: 23px;
+                    horizontal-stretch: 1;
+                }
+                Action {
+                    icon: @image-url("icons/power.svg");
+                    text: "同时停用";
+                    enabled: root.can-change-settings;
+                    clicked => { root.reset-settings(ApplyScope.both); }
                 }
             }
-        }
 
-        HorizontalLayout {
-            spacing: 12px;
-            vertical-stretch: 1;
-            Panel {
-                width: 188px;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        SectionTitle {
-                            text: "代理配置";
-                            font-size: 16px;
+            HorizontalLayout {
+                height: root.compact ? 72px : 84px;
+                spacing: 12px;
+                StatusCard {
+                    label: "当前系统代理";
+                    status: root.system-status;
+                    icon: @image-url("icons/monitor.svg");
+                    accent: Theme.accent;
+                    tint: Theme.soft;
+                    reset-label: "关闭代理";
+                    reset-enabled: root.can-change-settings;
+                    reset => { root.reset-settings(ApplyScope.system); }
+                }
+                StatusCard {
+                    label: "当前环境变量";
+                    status: root.environment-status;
+                    icon: @image-url("icons/terminal.svg");
+                    accent: #7742cc;
+                    tint: #f1ebff;
+                    reset-label: "移除代理";
+                    reset-enabled: root.can-change-settings;
+                    reset => { root.reset-settings(ApplyScope.environment); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                Panel {
+                    width: 188px;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            height: 28px;
+                            SectionTitle {
+                                text: "代理配置";
+                                font-size: 16px;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: root.profiles.length + " 个";
+                                color: Theme.muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Action {
+                            text: "新建配置";
+                            icon: @image-url("icons/plus.svg");
+                            emphasis: Emphasis.soft;
                             horizontal-stretch: 1;
-                        }
-                        Text {
-                            text: root.profiles.length + " 个";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Button {
-                        text: "新建配置";
-                        enabled: root.ready && !root.dirty;
-                        clicked => {
-                            root.select-profile(-1);
-                            // Start typing immediately and keep focus out of the saved list.
-                            name-field.focus();
-                        }
-                    }
-                    Rectangle { height: 1px; background: Theme.border; }
-                    if root.profiles.length == 0 : VerticalLayout {
-                        vertical-stretch: 1;
-                        alignment: center;
-                        spacing: 6px;
-                        Text {
-                            text: "暂无已保存的配置";
-                            color: Theme.ink;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "保存后可在这里快速切换";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                    }
-                    Rectangle {
-                        visible: root.profiles.length > 0;
-                        vertical-stretch: 1;
-                        clip: true;
-                        profile-list := StandardListView {
-                            width: parent.width;
-                            height: parent.height;
-                            model: root.profiles;
                             enabled: root.ready && !root.dirty;
-                            accessible-label: "已保存的代理配置";
-                            property <int> drag-from: -1;
-                            property <int> drag-target: -1;
-                            property <length> drag-start-y;
-                            property <bool> dragging;
-                            property <length> row-height: root.profiles.length > 0
-                                ? self.content-height / root.profiles.length : 0px;
-
-                            pure function drop-index(position: Point) -> int {
-                                if self.row-height <= 0px || position.x < 0px || position.x >= self.visible-width
-                                    || position.y < 0px || position.y >= self.visible-height {
-                                    return -1;
-                                }
-                                let index = floor((position.y - self.content-y) / self.row-height);
-                                return index >= 0 && index < root.profiles.length ? index : -1;
+                            clicked => { root.new-profile(); }
+                        }
+                        if root.profiles.length == 0 : VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 8px;
+                            Image {
+                                source: @image-url("icons/layers.svg");
+                                width: 32px;
+                                height: 32px;
+                                x: (parent.width - self.width) / 2;
+                                colorize: #8ca0c4;
+                                accessible-role: none;
                             }
-
-                            current-item-changed(index) => {
-                                if index == root.selected { return; }
-                                // The native row emits clicked before pointer up when dropped back on itself.
-                                if !self.enabled || self.dragging {
-                                    self.current-item = root.selected;
-                                } else {
-                                    root.select-profile(index);
-                                }
+                            Text {
+                                text: "暂无已保存的配置";
+                                color: Theme.ink;
+                                font-weight: 600;
+                                horizontal-alignment: center;
                             }
-
-                            item-pointer-event(index, event, position) => {
-                                // Keep the standard row in place while it holds pointer capture.
-                                if !self.enabled || event.kind == PointerEventKind.cancel {
-                                    self.drag-from = -1;
-                                    self.drag-target = -1;
-                                    self.dragging = false;
-                                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                                    self.drag-from = index;
-                                    self.drag-start-y = position.y;
-                                    self.dragging = false;
-                                } else if event.kind == PointerEventKind.move && self.drag-from >= 0 {
-                                    self.dragging = self.dragging || abs(position.y - self.drag-start-y) >= 5px;
-                                    self.drag-target = self.dragging ? self.drop-index(position) : -1;
-                                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                                    let from = self.drag-from;
-                                    let to = self.dragging ? self.drop-index(position) : -1;
-                                    self.drag-from = -1;
-                                    self.drag-target = -1;
-                                    self.dragging = false;
-                                    if from >= 0 && to >= 0 && from != to {
-                                        root.move-profile(from, to);
-                                    }
-                                }
+                            Text {
+                                text: "保存后可在这里快速切换";
+                                color: Theme.muted;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
                             }
                         }
                         Rectangle {
-                            visible: profile-list.drag-target >= 0 && profile-list.drag-target != profile-list.drag-from;
-                            x: 2px;
-                            y: max(0px, min(parent.height - self.height, profile-list.content-y
-                                + profile-list.row-height * (profile-list.drag-target
-                                    + (profile-list.drag-target > profile-list.drag-from ? 1 : 0))));
-                            width: parent.width - 16px;
-                            height: 2px;
-                            border-radius: 1px;
-                            background: Theme.info-ink;
+                            visible: root.profiles.length > 0;
+                            vertical-stretch: root.profiles.length > 0 ? 1 : 0;
+                            preferred-height: 0px;
+                            clip: true;
+                            profile-list := StandardListView {
+                                width: parent.width;
+                                height: parent.height;
+                                model: root.profiles;
+                                enabled: root.ready && !root.dirty;
+                                accessible-label: "已保存的代理配置";
+                                property <int> drag-from: -1;
+                                property <int> drag-target: -1;
+                                property <length> drag-start-y;
+                                property <bool> dragging;
+                                property <length> row-height: root.profiles.length > 0
+                                    ? self.content-height / root.profiles.length : 0px;
+
+                                pure function drop-index(position: Point) -> int {
+                                    if self.row-height <= 0px || position.x < 0px || position.x >= self.visible-width
+                                        || position.y < 0px || position.y >= self.visible-height {
+                                        return -1;
+                                    }
+                                    let index = floor((position.y - self.content-y) / self.row-height);
+                                    return index >= 0 && index < root.profiles.length ? index : -1;
+                                }
+
+                                current-item-changed(index) => {
+                                    if index == root.selected { return; }
+                                    // The native row emits clicked before pointer up when dropped back on itself.
+                                    if !self.enabled || self.dragging {
+                                        self.current-item = root.selected;
+                                    } else {
+                                        root.select-profile(index);
+                                    }
+                                }
+
+                                item-pointer-event(index, event, position) => {
+                                    // Keep the standard row in place while it holds pointer capture.
+                                    if !self.enabled || event.kind == PointerEventKind.cancel {
+                                        self.drag-from = -1;
+                                        self.drag-target = -1;
+                                        self.dragging = false;
+                                    } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                        self.drag-from = index;
+                                        self.drag-start-y = position.y;
+                                        self.dragging = false;
+                                    } else if event.kind == PointerEventKind.move && self.drag-from >= 0 {
+                                        self.dragging = self.dragging || abs(position.y - self.drag-start-y) >= 5px;
+                                        self.drag-target = self.dragging ? self.drop-index(position) : -1;
+                                    } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                        let from = self.drag-from;
+                                        let to = self.dragging ? self.drop-index(position) : -1;
+                                        self.drag-from = -1;
+                                        self.drag-target = -1;
+                                        self.dragging = false;
+                                        if from >= 0 && to >= 0 && from != to {
+                                            root.move-profile(from, to);
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: profile-list.drag-target >= 0 && profile-list.drag-target != profile-list.drag-from;
+                                x: 2px;
+                                y: max(0px, min(parent.height - self.height, profile-list.content-y
+                                    + profile-list.row-height * (profile-list.drag-target
+                                        + (profile-list.drag-target > profile-list.drag-from ? 1 : 0))));
+                                width: parent.width - 16px;
+                                height: 2px;
+                                border-radius: 1px;
+                                background: Theme.accent;
+                            }
+                        }
+                        if root.profiles.length > 1 : Text {
+                            text: "上下拖动配置可排序";
+                            horizontal-alignment: center;
+                            font-size: 12px;
+                            color: Theme.muted;
                         }
                     }
-                    if root.profiles.length > 1 : Text {
-                        text: "上下拖动配置可排序";
-                        font-size: 12px;
-                        color: Theme.muted;
+                }
+
+                Panel {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: root.compact ? 10px : 16px;
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
+                            SectionTitle {
+                                text: root.selected < 0 ? "新建配置" : "配置详情";
+                                horizontal-stretch: 1;
+                            }
+                            if !root.editing : Action {
+                                text: "复制配置";
+                                icon: @image-url("icons/copy.svg");
+                                emphasis: Emphasis.quiet;
+                                enabled: root.ready;
+                                clicked => { root.duplicate-profile(); }
+                            }
+                            if !root.editing : Action {
+                                text: "删除";
+                                icon: @image-url("icons/trash.svg");
+                                emphasis: Emphasis.danger;
+                                enabled: root.ready;
+                                clicked => {
+                                    root.confirmation = Confirmation.delete;
+                                    cancel.focus();
+                                }
+                            }
+                            if root.editing : Action {
+                                text: "放弃修改";
+                                enabled: root.ready && root.dirty;
+                                clicked => { content.focus(); root.discard-profile(); }
+                            }
+                            if root.editing : Action {
+                                text: "保存配置";
+                                icon: @image-url("icons/check.svg");
+                                emphasis: Emphasis.primary;
+                                enabled: root.ready && root.dirty;
+                                clicked => { root.save-edits(); }
+                            }
+                        }
+                        // Keep connection fields together so the bypass fields have room to wrap.
+                        HorizontalLayout {
+                            spacing: 12px;
+                            name-field := Field {
+                                enabled: root.ready;
+                                horizontal-stretch: 1;
+                                label: "配置名称";
+                                example: "公司网络";
+                                edited => { root.dirty = true; }
+                            }
+                            host-field := Field {
+                                enabled: root.ready;
+                                horizontal-stretch: 2;
+                                label: "代理地址";
+                                example: "127.0.0.1";
+                                edited => { root.dirty = true; }
+                            }
+                            port-field := Field {
+                                enabled: root.ready;
+                                // Port numbers need less room than Fluent's default 160 px editor.
+                                editor-min-width: 88px;
+                                horizontal-stretch: 0;
+                                label: "端口";
+                                example: "7890";
+                                edited => { root.dirty = true; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            vertical-stretch: 1;
+                            win-field := BypassField {
+                                enabled: root.ready;
+                                label: "Windows 绕过列表";
+                                hint: "分号分隔";
+                                example: "*.example.test;<local>";
+                                edited => { root.dirty = true; }
+                            }
+                            env-field := BypassField {
+                                enabled: root.ready;
+                                label: "NO_PROXY";
+                                hint: "逗号分隔，留空删除";
+                                example: "localhost,127.0.0.1";
+                                edited => { root.dirty = true; }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+                        // Keep the three destinations stationary when saving a draft enables them.
+                        HorizontalLayout {
+                            height: 40px;
+                            spacing: 8px;
+                            FieldLabel {
+                                text: "应用范围";
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Action {
+                                height: 40px;
+                                icon: @image-url("icons/monitor.svg");
+                                text: "仅系统代理";
+                                enabled: root.can-apply && !root.system-needs-recovery;
+                                clicked => { root.apply-profile(ApplyScope.system); }
+                            }
+                            Action {
+                                height: 40px;
+                                icon: @image-url("icons/terminal.svg");
+                                text: "仅环境变量";
+                                enabled: root.can-apply && !root.environment-needs-recovery;
+                                clicked => { root.apply-profile(ApplyScope.environment); }
+                            }
+                            Action {
+                                height: 40px;
+                                icon: @image-url("icons/layers.svg");
+                                text: "同时应用";
+                                emphasis: Emphasis.primary;
+                                enabled: root.can-apply && !root.system-needs-recovery && !root.environment-needs-recovery;
+                                clicked => { root.apply-profile(ApplyScope.both); }
+                            }
+                        }
                     }
                 }
             }
 
-            Panel {
-                horizontal-stretch: 1;
-                VerticalLayout {
-                    padding: 16px;
+            Rectangle {
+                // Keep feedback stationary when a broadcast starts or recovery actions appear.
+                height: 52px;
+                background: root.has-error ? Theme.error-surface
+                    : root.recovery-message != "" || root.dirty ? Theme.warning-surface : Theme.info-surface;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    padding-left: 12px;
                     spacing: 8px;
-                    SectionTitle {
-                        text: root.selected < 0 ? "新建配置" : "编辑配置";
-                        font-size: 20px;
+                    Image {
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("icons/info.svg");
+                        colorize: feedback.color;
+                        accessible-role: none;
                     }
-                    // Keep connection fields together so the bypass fields have room to wrap.
-                    HorizontalLayout {
-                        spacing: 12px;
-                        name-field := Field {
-                            horizontal-stretch: 1;
-                            label: "配置名称";
-                            example: "例如 公司代理";
-                            edited => { root.dirty = true; }
-                        }
-                        host-field := Field {
-                            horizontal-stretch: 2;
-                            label: "代理地址";
-                            example: "127.0.0.1";
-                            edited => { root.dirty = true; }
-                        }
-                        port-field := Field {
-                            // Port numbers need less room than Fluent's default 160 px editor.
-                            editor-min-width: 88px;
-                            horizontal-stretch: 0;
-                            label: "端口";
-                            example: "7890";
-                            edited => { root.dirty = true; }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        vertical-stretch: 0;
-                        win-field := BypassField {
-                            label: "Windows 绕过列表（分号分隔）";
-                            example: "*.example.test;<local>";
-                            edited => { root.dirty = true; }
-                        }
-                        env-field := BypassField {
-                            label: "NO_PROXY（逗号分隔，留空删除）";
-                            example: "localhost,127.0.0.1";
-                            edited => { root.dirty = true; }
-                        }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button {
-                            text: "复制配置";
-                            enabled: root.ready && root.selected >= 0 && !root.dirty;
-                            clicked => { root.duplicate-profile(); }
-                        }
-                        Button {
-                            text: "删除";
-                            enabled: root.ready && root.selected >= 0 && !root.dirty;
-                            clicked => { root.delete-profile(); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: "放弃编辑";
-                            enabled: root.ready && root.dirty;
-                            clicked => { root.discard-profile(); }
-                        }
-                        Button {
-                            text: "保存配置";
-                            primary: root.dirty;
-                            enabled: root.ready && root.dirty;
-                            clicked => { root.save-profile(); }
-                        }
-                    }
-                    Rectangle { height: 1px; background: Theme.border; }
-                    // Applying changes live settings, while the row above edits saved profiles.
-                    HorizontalLayout {
-                        spacing: 8px;
-                        FieldLabel {
-                            text: "应用范围";
+                    feedback-scroll := ScrollView {
+                        min-height: 0px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, feedback.preferred-height);
+                        horizontal-scrollbar-policy: always-off;
+                        feedback := Text {
+                            // Leave a gutter without centering the text inside the scroll viewport.
+                            x: 0px;
+                            y: 0px;
+                            width: feedback-scroll.content-width - 16px;
+                            height: feedback-scroll.content-height;
+                            text: root.join-lines(root.join-lines(root.recovery-message, root.feedback-message),
+                                root.notifying ? "正在通知其他应用刷新环境变量…" : root.notification-error);
+                            color: root.has-error ? Theme.error-ink
+                                : root.recovery-message != "" || root.dirty ? Theme.warning-ink : Theme.info-ink;
+                            font-size: 13px;
+                            wrap: word-wrap;
                             vertical-alignment: center;
-                            horizontal-stretch: 1;
                         }
-                        Button {
-                            text: "仅系统代理";
-                            enabled: root.can-apply && !root.system-needs-recovery;
-                            clicked => { root.apply-profile(ApplyScope.system); }
-                        }
-                        Button {
-                            text: "仅环境变量";
-                            enabled: root.can-apply && !root.environment-needs-recovery;
-                            clicked => { root.apply-profile(ApplyScope.environment); }
-                        }
-                        Button {
-                            text: "同时应用";
-                            enabled: root.can-apply && !root.system-needs-recovery && !root.environment-needs-recovery;
-                            primary: self.enabled;
-                            clicked => { root.apply-profile(ApplyScope.both); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if root.recovery-message != "" : Action {
+                                text: "保留当前设置";
+                                enabled: root.can-change-settings;
+                                clicked => { content.focus(); root.acknowledge-recovery(); }
+                            }
+                            if root.notification-error != "" : Action {
+                                text: "重试通知";
+                                enabled: root.ready && !root.notifying;
+                                clicked => { content.focus(); root.retry-notification(); }
+                            }
                         }
                     }
                 }
             }
         }
 
+        // Intercept background clicks while the user decides whether to discard data.
         Rectangle {
-            // Keep feedback stationary when a broadcast starts or recovery actions appear.
-            height: 64px;
-            background: root.has-error ? Theme.error-surface
-                : root.recovery-message != "" || root.dirty ? Theme.warning-surface : Theme.info-surface;
-            border-radius: 8px;
-            HorizontalLayout {
-                padding: 8px;
-                padding-top: 5px;
-                padding-bottom: 5px;
-                padding-left: 12px;
-                spacing: 8px;
-                feedback-scroll := ScrollView {
-                    min-height: 0px;
-                    content-width: self.visible-width;
-                    content-height: max(self.visible-height, feedback.preferred-height);
-                    horizontal-scrollbar-policy: always-off;
-                    feedback := Text {
-                        // Leave a gutter without centering the text inside the scroll viewport.
-                        x: 0px;
-                        y: 0px;
-                        width: feedback-scroll.content-width - 16px;
-                        height: feedback-scroll.content-height;
-                        text: (root.recovery-message != "" ? root.recovery-message + "\n" : "")
-                            + (root.dirty && !root.message-error ? "编辑尚未保存"
-                                : root.message != "" ? root.message : root.recovery-message == "" ? "切换后，已打开的终端可能需要重启。" : "")
-                            + (root.notifying ? "\n正在通知其他应用刷新环境变量…"
-                                : root.notification-error != "" ? "\n" + root.notification-error : "");
-                        color: root.has-error ? Theme.error-ink
-                            : root.recovery-message != "" || root.dirty ? Theme.warning-ink : Theme.info-ink;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                    }
-                }
+            visible: root.confirmation != Confirmation.none;
+            background: #13213d55;
+            TouchArea {}
+            Panel {
+                width: 400px;
+                height: 200px;
                 VerticalLayout {
-                    alignment: center;
+                    padding: 22px;
+                    spacing: 12px;
+                    SectionTitle {
+                        text: root.confirmation == Confirmation.exit ? "放弃修改并退出？" : "删除这套配置？";
+                    }
+                    Text {
+                        text: root.confirmation == Confirmation.exit ? "退出后，尚未保存的修改将丢失。"
+                            : "将删除「" + root.profile-name + "」。当前代理设置不会改变。";
+                        color: Theme.muted;
+                        wrap: char-wrap;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                    }
                     HorizontalLayout {
-                        spacing: 8px;
-                        if root.recovery-message != "" : Button {
-                            text: "保留当前设置";
-                            enabled: root.can-change-settings;
-                            clicked => { root.acknowledge-recovery(); }
+                        alignment: end;
+                        spacing: 10px;
+                        cancel := Action {
+                            text: "取消";
+                            clicked => { root.dismiss(); }
                         }
-                        if root.notification-error != "" : Button {
-                            text: "重试通知";
-                            enabled: root.ready && !root.notifying;
-                            clicked => { root.retry-notification(); }
+                        confirm := Action {
+                            text: root.confirmation == Confirmation.exit ? "放弃并退出" : "确认删除";
+                            emphasis: Emphasis.destructive;
+                            clicked => {
+                                let exiting = root.confirmation == Confirmation.exit;
+                                root.dismiss();
+                                if exiting {
+                                    root.dirty = false;
+                                    root.close();
+                                } else if root.ready && !root.dirty && root.selected >= 0 {
+                                    root.delete-profile();
+                                }
+                            }
                         }
                     }
                 }

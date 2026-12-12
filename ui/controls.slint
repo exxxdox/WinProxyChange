@@ -1,0 +1,99 @@
+export global Theme {
+    out property <color> canvas: #f4f6fb;
+    out property <color> surface: #ffffff;
+    out property <color> border: #dfe5ef;
+    out property <color> ink: #18243a;
+    out property <color> muted: #576780;
+    out property <color> accent: #295fe6;
+    out property <color> soft: #ebf1ff;
+    out property <color> info-surface: #eaf0fc;
+    out property <color> info-ink: #395680;
+    out property <color> warning-surface: #fff4dc;
+    out property <color> warning-ink: #825008;
+    out property <color> error-surface: #fff0ef;
+    out property <color> error-ink: #aa283d;
+}
+
+export component Panel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+export enum Emphasis { normal, primary, soft, quiet, danger, destructive }
+
+// Keep the hit target, keyboard activation and accessible action identical across styles.
+export component Action inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    out property <bool> focused: keyboard.has-focus;
+    in property <Emphasis> emphasis;
+    callback clicked;
+    private property <bool> solid: emphasis == Emphasis.primary || emphasis == Emphasis.destructive;
+    private property <bool> quiet: emphasis == Emphasis.quiet || emphasis == Emphasis.danger;
+    private property <color> ink: !enabled ? #8692a6 : solid ? white
+        : emphasis == Emphasis.danger ? Theme.error-ink
+        : emphasis == Emphasis.soft ? Theme.accent : Theme.ink;
+    private property <color> fill: !enabled ? #f1f4f8
+        : emphasis == Emphasis.primary ? Theme.accent
+        : emphasis == Emphasis.destructive ? #bf3046
+        : emphasis == Emphasis.soft ? Theme.soft
+        : quiet ? transparent : Theme.surface;
+
+    height: 36px;
+    min-width: label.min-width;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    border-width: enabled && keyboard.has-focus ? 2px : 1px;
+    border-color: enabled && keyboard.has-focus ? #153888
+        : emphasis == Emphasis.normal && enabled ? #cad4e4 : transparent;
+    background: !enabled ? fill : pointer.pressed ? (solid ? fill.darker(20%) : #dae4f8)
+        : pointer.has-hover ? (solid ? fill.darker(10%)
+            : emphasis == Emphasis.danger ? Theme.error-surface : #e1eaff) : fill;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    label := HorizontalLayout {
+        padding-left: root.quiet ? 8px : 14px;
+        padding-right: self.padding-left;
+        alignment: center;
+        spacing: 6px;
+        if root.icon.width > 0 : Image {
+            width: 17px;
+            height: 17px;
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            colorize: root.ink;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.ink;
+            font-weight: root.solid || root.emphasis == Emphasis.soft ? 600 : 400;
+            accessible-role: none;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+    keyboard := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                // Slint can retain focus after a broadcast disables the button.
+                if root.enabled && !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

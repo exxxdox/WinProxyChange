@@ -88,6 +88,10 @@ mod desktop {
             let weak = ui.as_weak();
             ui.window().on_close_requested(move || {
                 if let Some(ui) = weak.upgrade() {
+                    // Keep the native close button and Escape consistent for unsaved edits.
+                    if !ui.invoke_allow_close() {
+                        return CloseRequestResponse::KeepWindowShown;
+                    }
                     window_position::save(ui.window(), &path);
                 }
                 CloseRequestResponse::HideWindow
