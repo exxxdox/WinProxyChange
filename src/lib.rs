@@ -235,15 +235,23 @@ pub struct ScopeStatus {
     pub port: Option<u16>,
     /// Index in the current profile order, only when exactly one profile matches.
     pub profile_index: Option<usize>,
+    /// All matching rows, in the current profile order.
+    pub profile_indices: Vec<usize>,
 }
 
 impl ScopeStatus {
+    pub fn shares_matches_with(&self, other: &Self) -> bool {
+        // Equal addresses alone don't imply that the bypass rules matched the same rows.
+        !self.profile_indices.is_empty() && self.profile_indices == other.profile_indices
+    }
+
     fn unmarked(text: &str, overview: &str) -> Self {
         Self {
             text: text.into(),
             overview: overview.into(),
             port: None,
             profile_index: None,
+            profile_indices: Vec::new(),
         }
     }
 }
@@ -353,28 +361,39 @@ impl App {
         fallback: &str,
         mut matches: impl FnMut(&Profile) -> bool,
     ) -> ScopeStatus {
-        let mut candidates = self
+        let profile_indices: Vec<_> = self
             .profiles()
             .iter()
             .enumerate()
-            .filter(|(_, profile)| matches(profile));
-        match (candidates.next(), candidates.next()) {
-            (_, Some(_)) => ScopeStatus::unmarked("匹配多个已保存配置", "匹配多项"),
-            (Some((index, profile)), None) => {
-                // Legacy state files can contain malformed addresses, including credentials.
-                // Never echo arbitrary registry strings or unvalidated hosts in the header.
-                let (overview, port) = match profile.validated() {
-                    Ok(valid) => (valid.host, Some(valid.port)),
-                    Err(_) => ("地址不可用".into(), None),
-                };
-                ScopeStatus {
-                    text: profile.name.clone(),
-                    overview,
-                    port,
-                    profile_index: Some(index),
-                }
-            }
-            (None, None) => ScopeStatus::unmarked(fallback, "未匹配"),
+            .filter_map(|(i, profile)| matches(profile).then_some(i))
+            .collect();
+        let Some(&first) = profile_indices.first() else {
+            return ScopeStatus::unmarked(fallback, "未匹配");
+        };
+
+        // Every match agrees on the endpoint. Legacy profiles may contain credentials,
+        // so use a validated match for both the header and the status card.
+        let (overview, port) = match profile_indices
+            .iter()
+            .find_map(|&i| self.profiles()[i].validated().ok())
+        {
+            Some(valid) => (valid.host, Some(valid.port)),
+            None => ("地址不可用".into(), None),
+        };
+        let count = profile_indices.len();
+        let text = if count == 1 {
+            self.profiles()[first].name.clone()
+        } else if let Some(port) = port {
+            format!("{overview}:{port}（匹配 {count} 项）")
+        } else {
+            format!("{overview}（匹配 {count} 项）")
+        };
+        ScopeStatus {
+            text,
+            overview,
+            port,
+            profile_index: (count == 1).then_some(first),
+            profile_indices,
         }
     }
 

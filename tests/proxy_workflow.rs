@@ -636,7 +636,7 @@ fn reset_failure_rolls_back_and_can_be_retried() {
 }
 
 #[test]
-fn header_only_shows_addresses_from_unique_validated_matches() {
+fn header_shows_validated_addresses_even_when_multiple_profiles_match() {
     let dir = tempdir().unwrap();
     let mut app = App::open(dir.path()).unwrap();
     let mut windows = FakeWindows::default();
@@ -662,9 +662,9 @@ fn header_only_shows_addresses_from_unique_validated_matches() {
     );
     app.duplicate_profile(0).unwrap();
     windows.current.env[1] = None;
-    assert_eq!(overview(&app, &windows), ["匹配多项", "未匹配"]);
+    assert_eq!(overview(&app, &windows), ["[::1]:7890", "未匹配"]);
     windows.unreadable = Some(Scope::Environment);
-    assert_eq!(overview(&app, &windows), ["匹配多项", "读取失败"]);
+    assert_eq!(overview(&app, &windows), ["[::1]:7890", "读取失败"]);
 }
 
 #[test]
@@ -676,13 +676,15 @@ fn header_never_echoes_credentials_from_an_invalid_legacy_profile() {
     windows.current.flags = 2;
     windows.current.server = legacy.endpoint();
     windows.current.bypass = legacy.windows_bypass.clone();
-    let state = serde_json::json!({ "profiles": [legacy] });
-    std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
-    let app = App::open(dir.path()).unwrap();
-    assert_eq!(
-        app.current_status_details(&windows)[0].overview,
-        "地址不可用"
-    );
+    for count in [1, 2] {
+        let state = serde_json::json!({ "profiles": vec![legacy.clone(); count] });
+        std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+        let app = App::open(dir.path()).unwrap();
+        let [system, _] = app.current_status_details(&windows);
+        assert_eq!(system.overview, "地址不可用");
+        assert_eq!(system.port, None);
+        assert!(!system.text.contains("secret"));
+    }
 }
 
 #[test]
@@ -699,14 +701,19 @@ fn status_indices_follow_live_scopes_through_reordering_and_external_changes() {
             .map(|status| status.profile_index)
     };
     assert_eq!(indices(&app, &windows), [None, None]);
+    let [system, environment] = app.current_status_details(&windows);
+    assert!(!system.shares_matches_with(&environment));
     app.apply(0, Scope::Both, &mut windows).unwrap();
     assert_eq!(indices(&app, &windows), [Some(0), Some(0)]);
+    let [system, environment] = app.current_status_details(&windows);
+    assert!(system.shares_matches_with(&environment));
 
     app.apply(1, Scope::Environment, &mut windows).unwrap();
     windows.current.flags |= 8;
     let [system, environment] = app.current_status_details(&windows);
     assert_eq!(system.text, "Local，自动代理已启用");
     assert_eq!(environment.text, "Office");
+    assert!(!system.shares_matches_with(&environment));
     assert_eq!(
         [system.profile_index, environment.profile_index],
         [Some(0), Some(1)]
@@ -725,7 +732,7 @@ fn status_indices_follow_live_scopes_through_reordering_and_external_changes() {
 }
 
 #[test]
-fn ambiguous_matches_suppress_only_the_affected_profile_marker() {
+fn multiple_matches_show_the_endpoint_and_count_for_each_scope() {
     let dir = tempdir().unwrap();
     let mut app = App::open(dir.path()).unwrap();
     let mut windows = FakeWindows::default();
@@ -736,7 +743,9 @@ fn ambiguous_matches_suppress_only_the_affected_profile_marker() {
     other.no_proxy.clear();
     app.save_profile(None, other).unwrap();
     let [system, environment] = app.current_status_details(&windows);
-    assert_eq!(system.text, "匹配多个已保存配置");
+    assert_eq!(system.text, "localhost:8080（匹配 2 项）");
+    assert_eq!(system.profile_indices, [0, 1]);
+    assert_eq!(environment.profile_indices, [0]);
     assert_eq!(system.profile_index, None);
     assert_eq!(environment.profile_index, Some(0));
 
@@ -746,6 +755,29 @@ fn ambiguous_matches_suppress_only_the_affected_profile_marker() {
     let [system, environment] = app.current_status_details(&windows);
     assert_eq!(system.profile_index, Some(0));
     assert_eq!(environment.profile_index, None);
+    assert_eq!(environment.text, "localhost:8080（匹配 2 项）");
+
+    app.duplicate_profile(0).unwrap();
+    windows.current.flags |= 8;
+    let [system, environment] = app.current_status_details(&windows);
+    assert_eq!(system.text, "localhost:8080（匹配 2 项），自动代理已启用");
+    assert_eq!(environment.text, "localhost:8080（匹配 3 项）");
+    assert_eq!(system.profile_indices, [0, 2]);
+    assert_eq!(environment.profile_indices, [0, 1, 2]);
+    assert!(!system.shares_matches_with(&environment));
+
+    app.move_profile(1, 0).unwrap();
+    let [system, environment] = app.current_status_details(&windows);
+    assert_eq!(system.profile_indices, [1, 2]);
+    assert_eq!(environment.profile_indices, [0, 1, 2]);
+    app.delete_profile(0).unwrap();
+    let [system, environment] = app.current_status_details(&windows);
+    assert!(system.shares_matches_with(&environment));
+    windows.unreadable = Some(Scope::System);
+    let [system, environment] = app.current_status_details(&windows);
+    assert!(system.profile_indices.is_empty());
+    assert_eq!(environment.profile_indices, [0, 1]);
+    assert!(!system.shares_matches_with(&environment));
 }
 
 #[test]

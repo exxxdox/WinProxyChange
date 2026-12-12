@@ -166,15 +166,17 @@ fn profile_badges_follow_live_scopes_independently_of_selection() {
         (contains([235, 241, 255]), contains([241, 235, 255]))
     };
     assert_eq!(badges(0), (false, false));
-    ui.set_system_profile(0);
-    ui.set_environment_profile(1);
+    ui.set_system_matches([true, false, false].as_slice().into());
+    ui.set_environment_matches([false, true, false].as_slice().into());
     assert_eq!(badges(0), (true, false));
     assert_eq!(badges(1), (false, true));
-    ui.set_environment_profile(0);
+    ui.set_system_matches([true, true, false].as_slice().into());
+    ui.set_environment_matches([true, true, false].as_slice().into());
     assert_eq!(badges(0), (true, true));
-    assert_eq!(badges(1), (false, false));
-    ui.set_system_profile(-1);
+    assert_eq!(badges(1), (true, true));
+    ui.set_system_matches(Default::default());
     assert_eq!(badges(0), (false, true));
+    assert_eq!(badges(1), (false, true));
     assert_eq!(ui.get_selected(), 2);
 }
 
@@ -290,8 +292,8 @@ fn narrow_sidebar_keeps_badged_profiles_identifiable_and_new_reachable() {
     adapter.set_size(LogicalSize::new(760.0, 704.0));
     ui.set_ready(true);
     ui.set_selected(1);
-    ui.set_system_profile(0);
-    ui.set_environment_profile(0);
+    ui.set_system_matches([true].as_slice().into());
+    ui.set_environment_matches([true].as_slice().into());
     let profiles = Rc::new(VecModel::from(vec![
         StandardListViewItem::from("办公网络");
         20
@@ -375,6 +377,10 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     for (start, end, expected) in [(first, last, (0, 2)), (last, first, (2, 0))] {
         press(start);
         hover(110.0, end);
+        // A live status refresh must leave the preview and drop target intact.
+        ui.set_system_matches([true, false, true].as_slice().into());
+        ui.set_environment_matches([true, true, false].as_slice().into());
+        ui.window().take_snapshot().unwrap();
         assert_eq!(moves.get(), None);
         release(110.0, end);
         assert_eq!(moves.replace(None), Some(expected));
@@ -978,23 +984,18 @@ fn system_theme_tracks_changes_and_manual_choices_override_them() {
 }
 
 #[test]
-fn header_merges_only_the_same_profile_and_keeps_controls_reachable() {
+fn header_renders_shared_and_separate_addresses_and_keeps_controls_reachable() {
     let (ui, adapter) = test_window();
     adapter.set_size(LogicalSize::new(760.0, 560.0));
     ui.set_ready(true);
     assert!(!ui.get_shared_profile());
-    ui.set_system_profile(0);
-    ui.set_environment_profile(1);
     ui.set_system_overview("127.0.0.1".into());
     ui.set_environment_overview("127.0.0.1".into());
     ui.set_system_port(7890);
     ui.set_environment_port(7890);
-    // Different bypass rules can give two distinct profiles the same address.
-    assert!(!ui.get_shared_profile());
     let snapshot = || ui.window().take_snapshot().unwrap();
     let split = snapshot();
-    ui.set_environment_profile(0);
-    assert!(ui.get_shared_profile());
+    ui.set_shared_profile(true);
     let shared = snapshot();
     let header = 760 * 58 * 4;
     assert!(split.as_bytes()[..header] != shared.as_bytes()[..header]);
@@ -1002,7 +1003,7 @@ fn header_merges_only_the_same_profile_and_keeps_controls_reachable() {
     ui.set_port("8000".into());
     ui.set_dirty(true);
     assert!(&snapshot().as_bytes()[..header] == &shared.as_bytes()[..header]);
-    ui.set_environment_profile(1);
+    ui.set_shared_profile(false);
     let long = format!("{}example.test", "subdomain.".repeat(20));
     ui.set_system_overview(long.as_str().into());
     ui.set_environment_overview(long.into());

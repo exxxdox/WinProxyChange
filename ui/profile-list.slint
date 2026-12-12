@@ -67,8 +67,8 @@ component ProfileRow inherits Rectangle {
 export component ProfileList inherits Rectangle {
     in property <[StandardListViewItem]> model;
     in property <int> selected;
-    in property <int> system-profile: -1;
-    in property <int> environment-profile: -1;
+    in property <[bool]> system-matches;
+    in property <[bool]> environment-matches;
     in property <bool> enabled;
     in property <bool> can-activate;
     callback select-row(int);
@@ -135,22 +135,22 @@ export component ProfileList inherits Rectangle {
             width: list.visible-width;
             height: root.row-height;
             accessible-role: list-item;
-            accessible-label: item.text + (i == root.system-profile ? "，系统代理" : "")
-                + (i == root.environment-profile ? "，环境变量" : "");
+            accessible-label: item.text + (row.system ? "，系统代理" : "")
+                + (row.environment ? "，环境变量" : "");
             accessible-item-selectable: root.enabled;
             accessible-item-selected: i == root.selected;
             accessible-item-index: i;
             accessible-action-default => { root.select(i); }
 
-            ProfileRow {
+            row := ProfileRow {
                 x: 0px;
                 y: 2px + root.shift(i);
                 width: parent.width - root.gutter;
                 height: parent.height - 4px;
                 visible: !root.preview || i != root.source;
                 name: item.text;
-                system: i == root.system-profile;
-                environment: i == root.environment-profile;
+                system: i < root.system-matches.length && root.system-matches[i];
+                environment: i < root.environment-matches.length && root.environment-matches[i];
                 selected: i == root.selected;
                 hovered: root.enabled && touch.has-hover && !root.dragging;
                 show-grip: root.enabled && root.model.length > 1;
@@ -218,8 +218,8 @@ export component ProfileList inherits Rectangle {
         width: root.width - root.gutter - 6px;
         height: root.row-height - 4px;
         name: root.model[root.source].text;
-        system: root.source == root.system-profile;
-        environment: root.source == root.environment-profile;
+        system: root.source >= 0 && root.source < root.system-matches.length && root.system-matches[root.source];
+        environment: root.source >= 0 && root.source < root.environment-matches.length && root.environment-matches[root.source];
         lifted: true;
         show-grip: true;
         border-width: 1px;

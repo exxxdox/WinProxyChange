@@ -289,14 +289,13 @@ export component ProxyWindow inherits Window {
     in property <int> selected: -1;
     in property <int> last-profile: -1;
     in-out property <length> sidebar-width: 188px;
-    in property <int> system-profile: -1;
-    in property <int> environment-profile: -1;
+    in property <[bool]> system-matches;
+    in property <[bool]> environment-matches;
     in property <string> system-overview: "待读取";
     in property <string> environment-overview: "待读取";
     in property <int> system-port;
     in property <int> environment-port;
-    // Two profiles may share an address but have different bypass rules.
-    out property <bool> shared-profile: root.system-profile >= 0 && root.system-profile == root.environment-profile;
+    in property <bool> shared-profile;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
     in property <bool> system-needs-recovery;
@@ -604,8 +603,8 @@ export component ProxyWindow inherits Window {
                             preferred-height: 0px;
                             model: root.profiles;
                             selected: root.selected;
-                            system-profile: root.system-profile;
-                            environment-profile: root.environment-profile;
+                            system-matches: root.system-matches;
+                            environment-matches: root.environment-matches;
                             enabled: root.ready && !root.dirty && root.confirmation == Confirmation.none;
                             can-activate: root.can-apply-both;
                             select-row(index) => { root.select-profile(index); }

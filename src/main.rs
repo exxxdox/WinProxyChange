@@ -458,15 +458,23 @@ mod desktop {
 
     fn refresh_current_status(ui: &ProxyWindow, app: &App) {
         let [system, environment] = app.current_status_details(&Windows);
-        let row = |index: Option<usize>| index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
+        // Keep the badge models separate: replacing the profile list cancels an active drag.
+        let badges = |indices: &[usize]| {
+            let mut rows = vec![false; app.profiles().len()];
+            for &index in indices {
+                rows[index] = true;
+            }
+            Rc::new(VecModel::from(rows)).into()
+        };
+        ui.set_shared_profile(system.shares_matches_with(&environment));
+        ui.set_system_matches(badges(&system.profile_indices));
+        ui.set_environment_matches(badges(&environment.profile_indices));
         ui.set_system_status(system.text.into());
         ui.set_environment_status(environment.text.into());
         ui.set_system_overview(system.overview.into());
         ui.set_environment_overview(environment.overview.into());
         ui.set_system_port(system.port.unwrap_or_default().into());
         ui.set_environment_port(environment.port.unwrap_or_default().into());
-        ui.set_system_profile(row(system.profile_index));
-        ui.set_environment_profile(row(environment.profile_index));
     }
 
     fn load_form(ui: &ProxyWindow, app: &App, index: i32) {
