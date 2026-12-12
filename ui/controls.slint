@@ -67,7 +67,9 @@ export component Action inherits Rectangle {
         spacing: root.emphasis == Emphasis.soft ? 4px : 6px;
         if root.icon.width > 0 : Image {
             width: 17px;
-            height: 17px;
+            // Keep the label in place and center the plus on whole pixels in the 32px button.
+            height: root.emphasis == Emphasis.soft ? 16px : 17px;
+            image-fit: contain;
             y: (parent.height - self.height) / 2;
             source: root.icon;
             colorize: root.ink;

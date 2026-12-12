@@ -643,16 +643,33 @@ fn new_profile_action_is_centered_in_the_sidebar_header_button() {
             adapter.set_size(LogicalSize::new(width, height));
             let snapshot = ui.window().take_snapshot().unwrap();
             let px = |value: f32| (value * scale_factor).round() as usize;
+            let has_ink = |x: usize, y: usize| {
+                snapshot.as_bytes()[(y * snapshot.width() as usize + x) * 4] < 145
+            };
+            let rows = px(center_y - 14.0)..px(center_y + 14.0);
             // Check the icon and label together, excluding the count beside the title.
-            let mut columns = (px(127.0)..px(194.0)).filter(|&x| {
-                (px(center_y - 14.0)..px(center_y + 14.0))
-                    .any(|y| snapshot.as_bytes()[(y * snapshot.width() as usize + x) * 4] < 145)
-            });
+            let mut columns =
+                (px(127.0)..px(194.0)).filter(|&x| rows.clone().any(|y| has_ink(x, y)));
             let left = columns.next().expect("label is visible");
             let right = columns.next_back().unwrap() + 1;
             assert!(
                 (left + right).abs_diff(px(321.0)) <= px(4.0),
                 "ink spans {left}..{right} at {width}×{height}, scale {scale_factor}"
+            );
+            // Compare visible strokes, since the SVG and font have different margins.
+            let bounds = |columns: std::ops::Range<usize>| {
+                let mut ink = rows
+                    .clone()
+                    .filter(|&y| columns.clone().any(|x| has_ink(x, y)));
+                (ink.next().unwrap(), ink.next_back().unwrap())
+            };
+            let icon = bounds(left..px(155.0));
+            let label = bounds(px(155.0)..right);
+            // Allow one physical pixel of rasterization rounding at higher DPI.
+            let tolerance = usize::from(scale_factor > 1.0);
+            assert!(
+                icon.0.abs_diff(label.0) <= tolerance && icon.1.abs_diff(label.1) <= tolerance,
+                "plus {icon:?}, label {label:?} at {width}×{height}, scale {scale_factor}"
             );
         }
     }
