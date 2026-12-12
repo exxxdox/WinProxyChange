@@ -328,28 +328,47 @@ export component ProxyWindow inherits Window {
                     width: 188px;
                     VerticalLayout {
                         padding: 14px;
+                        padding-top: 16px;
                         spacing: 10px;
                         HorizontalLayout {
-                            height: 28px;
+                            // Align with the adjacent editor title, even in the compact layout.
+                            height: 36px;
+                            spacing: 5px;
                             SectionTitle {
                                 text: "代理配置";
                                 font-size: 16px;
+                                horizontal-stretch: 0;
+                            }
+                            Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                background: Theme.canvas;
+                                border-radius: 7px;
+                                Text {
+                                    width: parent.width;
+                                    text: root.profiles.length > 99 ? "99+" : root.profiles.length;
+                                    color: Theme.muted;
+                                    font-size: root.profiles.length > 99 ? 10px : 12px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                    accessible-label: "共 " + root.profiles.length + " 个配置";
+                                }
                             }
-                            Text {
-                                text: root.profiles.length + " 个";
-                                color: Theme.muted;
-                                font-size: 12px;
-                                vertical-alignment: center;
+                            // Keep creation beside the list title and leave the full row for profiles.
+                            Action {
+                                width: 67px;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                text: "新建";
+                                icon: @image-url("icons/plus.svg");
+                                accessible-label: "新建配置";
+                                emphasis: Emphasis.soft;
+                                enabled: root.ready && !root.dirty;
+                                clicked => { root.new-profile(); }
                             }
-                        }
-                        // Center the label itself across the full sidebar button.
-                        Action {
-                            text: "新建配置";
-                            emphasis: Emphasis.soft;
-                            horizontal-stretch: 1;
-                            enabled: root.ready && !root.dirty;
-                            clicked => { root.new-profile(); }
                         }
                         if root.profiles.length == 0 : VerticalLayout {
                             vertical-stretch: 1;
@@ -392,6 +411,9 @@ export component ProxyWindow inherits Window {
                         if root.profiles.length > 0 : Text {
                             text: profile-list.dragging ? (profile-list.target < 0
                                 ? "松开取消排序" : "松开放到第 " + (profile-list.target + 1) + " 位")
+                                : root.dirty ? "请先保存或放弃修改"
+                                : root.notifying || root.system-needs-recovery || root.environment-needs-recovery
+                                    ? (root.profiles.length > 1 ? "拖动排序" : "")
                                 : root.profiles.length > 1 ? "双击同时应用 · 拖动排序" : "双击同时应用";
                             horizontal-alignment: center;
                             font-size: 12px;

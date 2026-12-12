@@ -8,6 +8,10 @@ use slint::{ComponentHandle, LogicalPosition, LogicalSize, StandardListViewItem,
 
 slint::include_modules!();
 
+// Default-height sidebar geometry shared by the click and drag tests.
+const FIRST_ROW_Y: f32 = 254.0;
+const ROW_HEIGHT: f32 = 44.0;
+
 struct LayoutPlatform(Rc<MinimalSoftwareWindow>);
 
 impl Platform for LayoutPlatform {
@@ -101,7 +105,7 @@ fn double_click_applies_the_clicked_profile_once_and_obeys_both_scope_guards() {
         calls.set(calls.get() + 1);
     });
     ui.window().take_snapshot().unwrap();
-    let pick = || click(&ui, 100.0, 288.0);
+    let pick = || click(&ui, 100.0, FIRST_ROW_Y);
     pick();
     assert_eq!(ui.get_selected(), 0);
     assert_eq!(applications.get(), 0);
@@ -121,9 +125,9 @@ fn double_click_applies_the_clicked_profile_once_and_obeys_both_scope_guards() {
     }
     // A blocked click cannot arm the next single click as a simultaneous apply.
     ui.set_notifying(true);
-    click(&ui, 70.0, 290.0);
+    click(&ui, 70.0, FIRST_ROW_Y);
     ui.set_notifying(false);
-    click(&ui, 70.0, 290.0);
+    click(&ui, 70.0, FIRST_ROW_Y);
     assert_eq!(applications.get(), 1);
 }
 
@@ -143,7 +147,7 @@ fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
     ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
     ui.on_apply_profile(|_| panic!("unexpected application while browsing"));
     ui.window().take_snapshot().unwrap();
-    click(&ui, 90.0, 290.0);
+    click(&ui, 90.0, FIRST_ROW_Y);
     press_key(&ui, Key::DownArrow);
     assert_eq!(ui.get_selected(), 1);
     press_key(&ui, Key::End);
@@ -152,16 +156,16 @@ fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
     assert_eq!(ui.get_selected(), 0);
     ui.window().take_snapshot().unwrap();
     // Two nearby clicks straddling a row boundary are two separate selections.
-    click(&ui, 65.0, 310.0);
-    click(&ui, 65.0, 314.0);
+    click(&ui, 65.0, FIRST_ROW_Y + ROW_HEIGHT / 2.0 - 2.0);
+    click(&ui, 65.0, FIRST_ROW_Y + ROW_HEIGHT / 2.0 + 2.0);
     assert_eq!(ui.get_selected(), 1);
-    let position = LogicalPosition::new(115.0, 334.0);
+    let position = LogicalPosition::new(115.0, FIRST_ROW_Y + ROW_HEIGHT);
     ui.window().dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
     });
     ui.window().dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(150.0, 334.0),
+        position: LogicalPosition::new(150.0, FIRST_ROW_Y + ROW_HEIGHT),
     });
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position });
@@ -169,7 +173,7 @@ fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
         position,
         button: PointerEventButton::Left,
     });
-    click(&ui, 115.0, 334.0);
+    click(&ui, 115.0, FIRST_ROW_Y + ROW_HEIGHT);
 }
 
 #[test]
@@ -213,7 +217,7 @@ fn dragging_profile_rows_requests_a_move_only_for_a_valid_drop() {
     };
     ui.window().take_snapshot().unwrap();
 
-    let (first, last) = (290.0, 378.0);
+    let (first, last) = (FIRST_ROW_Y, FIRST_ROW_Y + 2.0 * ROW_HEIGHT);
     press(first);
     release(110.0, first);
     assert_eq!(selection.replace(None), Some(0));
@@ -610,7 +614,7 @@ fn escape_and_native_close_protect_unsaved_edits() {
     assert!(!ui.window().is_visible());
     ui.show().unwrap();
     adapter.set_size(LogicalSize::new(760.0, 704.0));
-    click(&ui, 114.0, 241.0);
+    click(&ui, 160.0, 204.0);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
     assert_eq!(ui.get_profile_name(), "A");
@@ -629,25 +633,25 @@ fn escape_and_native_close_protect_unsaved_edits() {
 }
 
 #[test]
-fn new_profile_label_is_centered_in_the_sidebar() {
+fn new_profile_action_is_centered_in_the_sidebar_header_button() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         ui.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        for (width, height, center_y) in [(760.0, 560.0, 212.0), (940.0, 660.0, 240.0)] {
+        for (width, height, center_y) in [(760.0, 560.0, 176.0), (940.0, 660.0, 204.0)] {
             adapter.set_size(LogicalSize::new(width, height));
             let snapshot = ui.window().take_snapshot().unwrap();
             let px = |value: f32| (value * scale_factor).round() as usize;
-            // Measure the visible blue ink, since centering the layout can offset the label.
-            let mut columns = (px(34.0)..px(194.0)).filter(|&x| {
+            // Check the icon and label together, excluding the count beside the title.
+            let mut columns = (px(127.0)..px(194.0)).filter(|&x| {
                 (px(center_y - 14.0)..px(center_y + 14.0))
                     .any(|y| snapshot.as_bytes()[(y * snapshot.width() as usize + x) * 4] < 145)
             });
             let left = columns.next().expect("label is visible");
             let right = columns.next_back().unwrap() + 1;
             assert!(
-                (left + right).abs_diff(px(114.0) * 2) <= px(2.0),
+                (left + right).abs_diff(px(321.0)) <= px(4.0),
                 "ink spans {left}..{right} at {width}×{height}, scale {scale_factor}"
             );
         }
@@ -664,7 +668,7 @@ fn creating_a_profile_focuses_the_name_field() {
     ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
     adapter.set_size(LogicalSize::new(760.0, 704.0));
 
-    click(&ui, 114.0, 241.0);
+    click(&ui, 160.0, 204.0);
     assert_eq!(ui.get_selected(), -1);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });

@@ -59,10 +59,10 @@ export component Action inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
     label := HorizontalLayout {
-        padding-left: root.quiet ? 8px : 14px;
+        padding-left: root.quiet || root.emphasis == Emphasis.soft ? 8px : 14px;
         padding-right: self.padding-left;
         alignment: center;
-        spacing: 6px;
+        spacing: root.emphasis == Emphasis.soft ? 4px : 6px;
         if root.icon.width > 0 : Image {
             width: 17px;
             height: 17px;

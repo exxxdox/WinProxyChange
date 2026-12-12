@@ -116,10 +116,10 @@ export component ProfileList inherits Rectangle {
                 visible: !root.preview || i != root.source;
                 name: item.text;
                 selected: i == root.selected;
-                hovered: touch.has-hover && !root.dragging;
-                show-grip: root.model.length > 1;
+                hovered: root.enabled && touch.has-hover && !root.dragging;
+                show-grip: root.enabled && root.model.length > 1;
                 border-width: 1px;
-                border-color: keyboard.has-focus && root.cursor == i && !root.dragging
+                border-color: root.enabled && keyboard.has-focus && root.cursor == i && !root.dragging
                     ? Theme.accent : transparent;
             }
 
