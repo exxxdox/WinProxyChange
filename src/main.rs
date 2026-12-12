@@ -22,6 +22,7 @@ mod desktop {
         time::Duration,
     };
 
+    use serde::{Deserialize, Serialize};
     use slint::{
         CloseRequestResponse, ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel,
         winit_030::{
@@ -74,39 +75,21 @@ mod desktop {
     pub fn run() -> Result<(), slint::PlatformError> {
         let ui = ProxyWindow::new()?;
         let notification = Rc::new(RefCell::new(EnvironmentNotification::default()));
-        let home = std::env::home_dir();
-        let position_file = home
-            .as_deref()
-            .map(|home| config_dir(home).join("window-position.json"));
-        let app = home
-            .as_deref()
-            .ok_or_else(|| io::Error::other("找不到用户主目录"))
-            .and_then(open_app);
-        bind_theme(
-            &ui,
-            home.as_deref().map(|home| config_dir(home).join("theme")),
-        );
+        let dir = std::env::home_dir().as_deref().map(config_dir);
+        bind_theme(&ui, dir.as_ref().map(|dir| dir.join("theme")));
         window_position::restore(
             ui.window(),
-            position_file.as_deref(),
+            dir.as_ref()
+                .map(|dir| dir.join("window-position.json"))
+                .as_deref(),
             (ui.get_startup_width(), ui.get_startup_height()),
         );
-        if let (Ok(_), Some(path)) = (&app, position_file) {
-            // Save while the native window exists and this instance holds the configuration lock.
-            let weak = ui.as_weak();
-            ui.window().on_close_requested(move || {
-                if let Some(ui) = weak.upgrade() {
-                    // Keep the native close button and Escape consistent for unsaved edits.
-                    if !ui.invoke_allow_close() {
-                        return CloseRequestResponse::KeepWindowShown;
-                    }
-                    window_position::save(ui.window(), &path);
-                }
-                CloseRequestResponse::HideWindow
-            });
-        }
-        let _status_timer = match app {
-            Ok(app) => Some(bind(&ui, app, &notification)),
+        let _status_timer = match dir
+            .as_deref()
+            .ok_or_else(|| io::Error::other("找不到用户主目录"))
+            .and_then(|dir| bind(&ui, dir, &notification))
+        {
+            Ok(timer) => Some(timer),
             Err(error) => {
                 report(&ui, Err(error), "");
                 None
@@ -116,10 +99,6 @@ mod desktop {
         // Closing the last window must not end the process while a broadcast is in flight.
         let _ = notification.borrow_mut().wait();
         result
-    }
-
-    fn open_app(home: &Path) -> io::Result<App> {
-        App::open(&config_dir(home))
     }
 
     fn config_dir(home: &Path) -> PathBuf {
@@ -194,14 +173,57 @@ mod desktop {
         });
     }
 
+    #[derive(Default, Deserialize, Serialize)]
+    struct EditorPreferences {
+        selected: Option<usize>,
+        sidebar_width: Option<f32>,
+    }
+
     fn bind(
         ui: &ProxyWindow,
-        app: App,
+        dir: &Path,
         notification: &Rc<RefCell<EnvironmentNotification>>,
-    ) -> Timer {
+    ) -> io::Result<Timer> {
+        let app = App::open(dir)?;
+        let editor_file = dir.join("editor.json");
+        let editor: EditorPreferences = std::fs::read(&editor_file)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        if let Some(width) = editor
+            .sidebar_width
+            .filter(|width| width.is_finite() && *width > 0.)
+        {
+            ui.set_sidebar_width(width);
+        }
         ui.set_ready(true);
         refresh(ui, &app);
-        load_form(ui, &app, if app.profiles().is_empty() { -1 } else { 0 });
+        let selected = editor
+            .selected
+            .filter(|&i| i < app.profiles().len())
+            .unwrap_or(0);
+        load_form(ui, &app, selected as i32);
+
+        let position_file = dir.join("window-position.json");
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.invoke_allow_close() {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
+                // Save only UI preferences while holding the config lock. A failed
+                // preference write must not block exit or affect proxy recovery.
+                let editor = EditorPreferences {
+                    selected: ui.get_last_profile().try_into().ok(),
+                    sidebar_width: Some(ui.get_sidebar_width()),
+                };
+                if let Ok(data) = serde_json::to_vec(&editor) {
+                    let _ = std::fs::write(&editor_file, data);
+                }
+                window_position::save(ui.window(), &position_file);
+            }
+            CloseRequestResponse::HideWindow
+        });
 
         let app = Rc::new(RefCell::new(app));
         let timer = Timer::default();
@@ -265,7 +287,7 @@ mod desktop {
             let result = app.move_profile(from as usize, to as usize);
             if result.is_ok() {
                 // Preserve the exact row, including older state files with duplicate names.
-                let selected = match ui.get_selected() {
+                let moved = |index| match index {
                     selected if selected == from => to,
                     selected if from < selected && selected <= to => selected - 1,
                     selected if to <= selected && selected < from => selected + 1,
@@ -273,7 +295,8 @@ mod desktop {
                 };
                 // A move also changes the row indices used by the live badges.
                 refresh(&ui, &app);
-                ui.set_selected(selected);
+                ui.set_last_profile(moved(ui.get_last_profile()));
+                ui.set_selected(moved(ui.get_selected()));
             }
             report(&ui, result, "配置顺序已保存。");
         });
@@ -365,7 +388,7 @@ mod desktop {
                 notify_environment(&ui, &notification, &notification_timer);
             }
         });
-        timer
+        Ok(timer)
     }
 
     fn app_scope(scope: ApplyScope) -> Scope {
@@ -451,6 +474,10 @@ mod desktop {
             .ok()
             .and_then(|i| app.profiles().get(i));
         ui.set_selected(if profile.is_some() { index } else { -1 });
+        // A new draft has no saved row. Keep the last real selection until it is saved.
+        if profile.is_some() || app.profiles().is_empty() {
+            ui.set_last_profile(ui.get_selected());
+        }
         ui.set_profile_name(profile.map_or("", |p| &p.name).into());
         ui.set_host(profile.map_or("", |p| &p.host).into());
         ui.set_port(
@@ -477,8 +504,7 @@ mod desktop {
         use std::sync::mpsc;
         use tempfile::tempdir;
 
-        #[test]
-        fn moving_a_selected_profile_keeps_its_form_with_duplicate_saved_names() {
+        fn setup_platform() {
             use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
             use slint::platform::{Platform, WindowAdapter};
 
@@ -492,18 +518,98 @@ mod desktop {
             }
 
             slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        }
+
+        #[test]
+        fn reopening_restores_the_saved_row_after_reordering_and_starting_a_draft() {
+            setup_platform();
+            let dir = tempdir().unwrap();
+            let mut app = App::open(dir.path()).unwrap();
+            for name in ["A", "B", "C"] {
+                app.save_profile(
+                    None,
+                    Profile::parse(name, "localhost", "8080", "", "").unwrap(),
+                )
+                .unwrap();
+            }
+            drop(app);
+            let notification = Rc::new(RefCell::new(EnvironmentNotification::default()));
+            {
+                let ui = ProxyWindow::new().unwrap();
+                let _timer = bind(&ui, dir.path(), &notification).unwrap();
+                ui.show().unwrap();
+                ui.invoke_select_profile(2);
+                ui.invoke_select_profile(-1);
+                ui.invoke_move_profile(2, 1);
+                ui.window()
+                    .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }
+            let ui = ProxyWindow::new().unwrap();
+            let _timer = bind(&ui, dir.path(), &notification).unwrap();
+            assert_eq!(ui.get_profile_name(), "C");
+            assert_eq!(ui.get_selected(), 1);
+            assert!(!ui.get_dirty());
+        }
+
+        #[test]
+        fn reopening_restores_the_dragged_width_even_after_a_temporary_resize() {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            use slint::{LogicalPosition, LogicalSize};
+            setup_platform();
+            let dir = tempdir().unwrap();
+            let notification = Rc::new(RefCell::new(EnvironmentNotification::default()));
+            let open = || {
+                let ui = ProxyWindow::new().unwrap();
+                let timer = bind(&ui, dir.path(), &notification).unwrap();
+                ui.show().unwrap();
+                ui.window().set_size(LogicalSize::new(940., 704.));
+                (ui, timer)
+            };
+            let divider = |ui: &ProxyWindow| {
+                let image = ui.window().take_snapshot().unwrap();
+                let stride = image.width() as usize * 4;
+                let row = &image.as_bytes()[224 * stride..225 * stride];
+                (100..500)
+                    .find(|x| row[x * 4..x * 4 + 4] == row[..4])
+                    .unwrap()
+            };
+            let expected = {
+                let (ui, _timer) = open();
+                let start = divider(&ui);
+                let button = PointerEventButton::Left;
+                let position = LogicalPosition::new(start as f32 + 6., 254.);
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                let position = LogicalPosition::new(position.x + 120., 254.);
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+                assert_eq!(divider(&ui), start + 120);
+                ui.window().set_size(LogicalSize::new(760., 704.));
+                assert!(divider(&ui) < start + 120);
+                ui.window().dispatch_event(WindowEvent::CloseRequested);
+                start + 120
+            };
+            let (ui, _timer) = open();
+            assert_eq!(divider(&ui), expected);
+        }
+
+        #[test]
+        fn moving_a_selected_profile_keeps_its_form_with_duplicate_saved_names() {
+            setup_platform();
             let dir = tempdir().unwrap();
             let first = Profile::parse("Proxy", "localhost", "8080", "", "").unwrap();
             let second = Profile::parse("Proxy", "localhost", "8081", "", "").unwrap();
             let state = serde_json::json!({ "profiles": [first, second] });
             std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
             let ui = ProxyWindow::new().unwrap();
-            let app = App::open(dir.path()).unwrap();
             let _timer = bind(
                 &ui,
-                app,
+                dir.path(),
                 &Rc::new(RefCell::new(EnvironmentNotification::default())),
-            );
+            )
+            .unwrap();
 
             ui.invoke_move_profile(0, 1);
             assert_eq!(ui.get_selected(), 1);
@@ -561,7 +667,7 @@ mod desktop {
             let old_state = old_dir.join("state.json");
             std::fs::write(&old_state, "old state").unwrap();
 
-            let mut app = open_app(home.path()).unwrap();
+            let mut app = App::open(&config_dir(home.path())).unwrap();
             assert!(app.profiles().is_empty());
             let profile = Profile::parse("Example", "localhost", "8080", "", "").unwrap();
             app.save_profile(None, profile).unwrap();
@@ -571,7 +677,10 @@ mod desktop {
             assert!(config.join("state.json").is_file());
             assert!(config.join("app.lock").is_file());
             assert_eq!(std::fs::read_to_string(old_state).unwrap(), "old state");
-            assert_eq!(open_app(home.path()).unwrap().profiles()[0].name, "Example");
+            assert_eq!(
+                App::open(&config_dir(home.path())).unwrap().profiles()[0].name,
+                "Example"
+            );
         }
     }
 }

@@ -287,6 +287,8 @@ export component ProxyWindow inherits Window {
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
+    in property <int> last-profile: -1;
+    in-out property <length> sidebar-width: 188px;
     in property <int> system-profile: -1;
     in property <int> environment-profile: -1;
     in property <string> system-overview: "待读取";
@@ -518,7 +520,7 @@ export component ProxyWindow inherits Window {
                 vertical-stretch: 1;
                 sidebar := Panel {
                     // Keep the user's width when the window temporarily shrinks.
-                    width: min(divider.requested-width, divider.limit);
+                    width: clamp(root.sidebar-width, 168px, divider.limit);
                     VerticalLayout {
                         // Reserve name space even with both scope badges and a scrollbar.
                         padding-left: min(14px, (sidebar.width - 152px) / 2);
@@ -626,13 +628,12 @@ export component ProxyWindow inherits Window {
 
                 divider := TouchArea {
                     width: 12px;
-                    property <length> requested-width: 188px;
                     property <length> limit: panels.width - self.width - details.min-width;
                     mouse-cursor: ew-resize;
                     moved => {
                         if self.pressed {
                             // Pointer coordinates move with the divider, so use the visible width.
-                            self.requested-width = clamp(sidebar.width + self.mouse-x - self.pressed-x,
+                            root.sidebar-width = clamp(sidebar.width + self.mouse-x - self.pressed-x,
                                 168px, self.limit);
                         }
                     }
