@@ -24,6 +24,10 @@ mod desktop {
 
     use slint::{
         CloseRequestResponse, ComponentHandle, StandardListViewItem, Timer, TimerMode, VecModel,
+        winit_030::{
+            EventResult, WinitWindowAccessor,
+            winit::{event::WindowEvent, window::Theme},
+        },
     };
     use win_proxy_change::{App, Profile, Scope};
 
@@ -78,6 +82,10 @@ mod desktop {
             .as_deref()
             .ok_or_else(|| io::Error::other("找不到用户主目录"))
             .and_then(open_app);
+        bind_theme(
+            &ui,
+            home.as_deref().map(|home| config_dir(home).join("theme")),
+        );
         window_position::restore(
             ui.window(),
             position_file.as_deref(),
@@ -116,6 +124,74 @@ mod desktop {
 
     fn config_dir(home: &Path) -> PathBuf {
         home.join(".config").join("win-proxy-change")
+    }
+
+    // Keep appearance independent of proxy state, including pending recovery records.
+    fn load_theme(path: &Path) -> ThemeMode {
+        match std::fs::read_to_string(path).unwrap_or_default().trim() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        }
+    }
+
+    fn store_theme(path: &Path, mode: ThemeMode) -> io::Result<()> {
+        let value = match mode {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        };
+        std::fs::write(path, value)
+    }
+
+    fn set_title_bar(window: &slint::Window, mode: ThemeMode) {
+        window.with_winit_window(|native| {
+            native.set_theme(match mode {
+                ThemeMode::System => None,
+                ThemeMode::Dark => Some(Theme::Dark),
+                ThemeMode::Light => Some(Theme::Light),
+            })
+        });
+    }
+
+    fn bind_theme(ui: &ProxyWindow, path: Option<PathBuf>) {
+        let mode = path.as_deref().map(load_theme).unwrap_or(ThemeMode::System);
+        if mode != ThemeMode::System {
+            ui.invoke_apply_theme(mode);
+        }
+
+        // The native window may not exist until the event loop starts. Keep tracking
+        // Windows while a manual choice overrides both the controls and title bar.
+        let weak = ui.as_weak();
+        let mut initial = true;
+        ui.window().on_winit_window_event(move |window, event| {
+            if (initial || matches!(event, WindowEvent::ThemeChanged(_)))
+                && let Some(ui) = weak.upgrade()
+                && let Some(theme) = window.with_winit_window(|w| w.theme())
+            {
+                initial = false;
+                ui.invoke_system_theme_changed(theme == Some(Theme::Dark));
+                if ui.get_theme_mode() != ThemeMode::System {
+                    set_title_bar(window, ui.get_theme_mode());
+                }
+            }
+            EventResult::Propagate
+        });
+        let weak = ui.as_weak();
+        ui.on_theme_selected(move |mode| {
+            let Some(ui) = weak.upgrade() else { return };
+            set_title_bar(ui.window(), mode);
+            if ui.get_ready()
+                && let Some(path) = &path
+                && let Err(error) = store_theme(path, mode)
+            {
+                report(
+                    &ui,
+                    Err(io::Error::other(format!("无法保存颜色主题。{error}"))),
+                    "",
+                );
+            }
+        });
     }
 
     fn bind(
@@ -456,6 +532,19 @@ mod desktop {
 
             notification.start(|| Ok(())).unwrap();
             assert!(notification.wait().unwrap().is_ok());
+        }
+
+        #[test]
+        fn theme_preference_round_trips_without_requiring_valid_proxy_settings() {
+            let dir = tempdir().unwrap();
+            let file = dir.path().join("theme");
+            assert_eq!(load_theme(&file), ThemeMode::System);
+            for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System] {
+                store_theme(&file, mode).unwrap();
+                assert_eq!(load_theme(&file), mode);
+            }
+            std::fs::write(&file, "obsolete").unwrap();
+            assert_eq!(load_theme(&file), ThemeMode::System);
         }
 
         #[test]

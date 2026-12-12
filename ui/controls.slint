@@ -1,17 +1,26 @@
+import { Palette } from "std-widgets.slint";
+
 export global Theme {
-    out property <color> canvas: #f4f6fb;
-    out property <color> surface: #ffffff;
-    out property <color> border: #dfe5ef;
-    out property <color> ink: #18243a;
-    out property <color> muted: #576780;
-    out property <color> accent: #295fe6;
-    out property <color> soft: #ebf1ff;
-    out property <color> info-surface: #eaf0fc;
-    out property <color> info-ink: #395680;
-    out property <color> warning-surface: #fff4dc;
-    out property <color> warning-ink: #825008;
-    out property <color> error-surface: #fff0ef;
-    out property <color> error-ink: #aa283d;
+    // Use the same effective scheme as Fluent's editors and scrollbars.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> canvas: dark ? #111722 : #f4f6fb;
+    out property <color> surface: dark ? #1c2533 : #ffffff;
+    out property <color> border: dark ? #324055 : #dfe5ef;
+    out property <color> ink: dark ? #edf2fc : #18243a;
+    out property <color> muted: dark ? #afbed3 : #576780;
+    out property <color> accent: dark ? #99bcff : #295fe6;
+    out property <color> soft: dark ? #293e61 : #ebf1ff;
+    out property <color> secondary: dark ? #caabff : #7742cc;
+    out property <color> secondary-soft: dark ? #3c3058 : #f1ebff;
+    out property <color> focus: dark ? #c0dcff : #153888;
+    out property <color> hover: dark ? #303f56 : #e1eaff;
+    out property <color> pressed: dark ? #3a5070 : #dae4f8;
+    out property <color> info-surface: dark ? #202f47 : #eaf0fc;
+    out property <color> info-ink: dark ? #b2cef9 : #395680;
+    out property <color> warning-surface: dark ? #40321e : #fff4dc;
+    out property <color> warning-ink: dark ? #ffcf84 : #825008;
+    out property <color> error-surface: dark ? #49262f : #fff0ef;
+    out property <color> error-ink: dark ? #ffacb7 : #aa283d;
 }
 
 export component Panel inherits Rectangle {
@@ -33,13 +42,13 @@ export component Action inherits Rectangle {
     callback clicked;
     private property <bool> solid: emphasis == Emphasis.primary || emphasis == Emphasis.destructive;
     private property <bool> quiet: emphasis == Emphasis.quiet || emphasis == Emphasis.danger;
-    private property <color> ink: !enabled ? #8692a6 : solid ? white
+    private property <color> ink: !enabled ? (Theme.dark ? #8797af : #8692a6) : solid ? white
         : emphasis == Emphasis.danger ? Theme.error-ink
         : emphasis == Emphasis.soft ? Theme.accent : Theme.ink;
     // Reserve the persistent blue fill for the selected profile in the sidebar.
     private property <color> fill: emphasis == Emphasis.soft ? transparent
-        : !enabled ? #f1f4f8
-        : emphasis == Emphasis.primary ? Theme.accent
+        : !enabled ? (Theme.dark ? #283344 : #f1f4f8)
+        : emphasis == Emphasis.primary ? (Theme.dark ? #3967d5 : Theme.accent)
         : emphasis == Emphasis.destructive ? #bf3046
         : quiet ? transparent : Theme.surface;
 
@@ -48,12 +57,12 @@ export component Action inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: 8px;
     border-width: enabled && keyboard.has-focus ? 2px : 1px;
-    border-color: enabled && keyboard.has-focus ? #153888
-        : emphasis == Emphasis.normal && enabled ? #cad4e4 : transparent;
-    background: !enabled ? fill : pointer.pressed ? (solid ? fill.darker(20%) : #dae4f8)
+    border-color: enabled && keyboard.has-focus ? Theme.focus
+        : emphasis == Emphasis.normal && enabled ? (Theme.dark ? #485975 : #cad4e4) : transparent;
+    background: !enabled ? fill : pointer.pressed ? (solid ? fill.darker(20%) : Theme.pressed)
         : pointer.has-hover ? (solid ? fill.darker(10%)
             : emphasis == Emphasis.soft ? Theme.soft
-            : emphasis == Emphasis.danger ? Theme.error-surface : #e1eaff) : fill;
+            : emphasis == Emphasis.danger ? Theme.error-surface : Theme.hover) : fill;
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: text;

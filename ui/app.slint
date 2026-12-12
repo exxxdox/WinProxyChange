@@ -1,4 +1,4 @@
-import { LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { ProfileList } from "profile-list.slint";
 import { Action, Emphasis, Panel, Theme } from "controls.slint";
 
@@ -136,12 +136,103 @@ component StatusCard inherits Panel {
 }
 
 export enum ApplyScope { system, environment, both }
+export enum ThemeMode { system, light, dark }
 enum Confirmation { none, delete, exit }
+
+// Keep a single tab stop for the group. Arrow keys move the selection in visual order.
+component ThemeSelector inherits FocusScope {
+    in property <ThemeMode> mode;
+    callback select(ThemeMode);
+    width: 250px;
+    height: 36px;
+    accessible-role: groupbox;
+    accessible-label: "颜色主题";
+    key-pressed(event) => {
+        if event.text == Key.RightArrow || event.text == Key.LeftArrow {
+            let next = event.text == Key.RightArrow;
+            root.select(root.mode == ThemeMode.system ? (next ? ThemeMode.light : ThemeMode.dark)
+                : root.mode == ThemeMode.light ? (next ? ThemeMode.dark : ThemeMode.system)
+                : (next ? ThemeMode.system : ThemeMode.light));
+            return accept;
+        }
+        return reject;
+    }
+    Panel {
+        border-radius: 9px;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            for option in [
+                { mode: ThemeMode.system, label: "跟随系统", icon: @image-url("icons/monitor.svg") },
+                { mode: ThemeMode.light, label: "浅色", icon: @image-url("icons/sun.svg") },
+                { mode: ThemeMode.dark, label: "深色", icon: @image-url("icons/moon.svg") }
+            ] : segment := Rectangle {
+                property <bool> active: root.mode == option.mode;
+                property <color> ink: self.active ? Theme.accent : Theme.muted;
+                width: option.mode == ThemeMode.system ? 98px : 71px;
+                border-radius: 6px;
+                background: self.active ? Theme.soft : touch.has-hover ? Theme.hover : transparent;
+                border-width: 2px;
+                border-color: self.active && root.has-focus ? Theme.focus : transparent;
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: self.active;
+                accessible-label: option.label;
+                accessible-action-default => { root.select(option.mode); }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 5px;
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        source: option.icon;
+                        colorize: segment.ink;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: option.label;
+                        color: segment.ink;
+                        font-size: 13px;
+                        font-weight: segment.active ? 600 : 400;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+                touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.select(option.mode); }
+                }
+            }
+        }
+    }
+}
 
 export component ProxyWindow inherits Window {
     title: "Windows 代理切换";
-    // Winit reads the window icon from Slint's embedded image at startup.
-    icon: @image-url("app-icon.png");
+    private property <image> theme-icon: Theme.dark ? @image-url("app-icon-dark.png") : @image-url("app-icon.png");
+    // Before the native window exists, Winit only stores the small icon. Apply
+    // the first icon after creation so both the title bar and taskbar receive it.
+    private property <bool> native-ready;
+    states [
+        mapped when root.native-ready: { root.icon: root.theme-icon; }
+    ]
+    out property <ThemeMode> theme-mode: ThemeMode.system;
+    private property <bool> system-dark;
+    callback theme-selected(ThemeMode);
+
+    public function apply-theme(mode: ThemeMode) {
+        root.theme-mode = mode;
+        Palette.color-scheme = mode == ThemeMode.dark || (mode == ThemeMode.system && root.system-dark)
+            ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    // Remember changes even during a manual override so returning to System is immediate.
+    public function system-theme-changed(dark: bool) {
+        root.system-dark = dark;
+        if root.theme-mode == ThemeMode.system { root.apply-theme(ThemeMode.system); }
+        root.native-ready = true;
+    }
     min-width: 760px;
     min-height: 560px;
     preferred-width: 940px;
@@ -280,13 +371,23 @@ export component ProxyWindow inherits Window {
                 Image {
                     width: 36px;
                     height: 36px;
-                    source: @image-url("app-icon.png");
+                    source: root.theme-icon;
                     accessible-role: none;
                 }
                 SectionTitle {
                     text: "Windows 代理切换";
                     font-size: 23px;
                     horizontal-stretch: 1;
+                }
+                ThemeSelector {
+                    y: (parent.height - self.height) / 2;
+                    mode: root.theme-mode;
+                    select(mode) => {
+                        if mode != root.theme-mode {
+                            root.apply-theme(mode);
+                            root.theme-selected(mode);
+                        }
+                    }
                 }
                 Action {
                     icon: @image-url("icons/power.svg");
@@ -313,8 +414,8 @@ export component ProxyWindow inherits Window {
                     label: "当前环境变量";
                     status: root.environment-status;
                     icon: @image-url("icons/terminal.svg");
-                    accent: #7742cc;
-                    tint: #f1ebff;
+                    accent: Theme.secondary;
+                    tint: Theme.secondary-soft;
                     reset-label: "移除代理";
                     reset-enabled: root.can-change-settings;
                     reset => { root.reset-settings(ApplyScope.environment); }
@@ -379,7 +480,7 @@ export component ProxyWindow inherits Window {
                                 width: 32px;
                                 height: 32px;
                                 x: (parent.width - self.width) / 2;
-                                colorize: #8ca0c4;
+                                colorize: Theme.dark ? Theme.muted : #8ca0c4;
                                 accessible-role: none;
                             }
                             Text {
@@ -610,7 +711,7 @@ export component ProxyWindow inherits Window {
         // Intercept background clicks while the user decides whether to discard data.
         Rectangle {
             visible: root.confirmation != Confirmation.none;
-            background: #13213d55;
+            background: Theme.dark ? #030814a8 : #13213d55;
             TouchArea {}
             Panel {
                 width: 400px;

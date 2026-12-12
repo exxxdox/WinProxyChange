@@ -27,7 +27,8 @@ component ProfileRow inherits Rectangle {
             height: 18px;
             y: (parent.height - self.height) / 2;
             source: @image-url("icons/grip.svg");
-            colorize: root.selected || root.lifted ? Theme.accent : root.hovered ? Theme.muted : #abb8ce;
+            colorize: root.selected || root.lifted ? Theme.accent : root.hovered ? Theme.muted
+                : Theme.dark ? #8596ae : #abb8ce;
             accessible-role: none;
         }
     }
@@ -188,7 +189,7 @@ export component ProfileList inherits Rectangle {
         border-color: Theme.accent;
         drop-shadow-blur: 8px;
         drop-shadow-offset-y: 2px;
-        drop-shadow-color: #15388840;
+            drop-shadow-color: Theme.dark ? #00000080 : #15388840;
     }
 
     // The list is a single tab stop. Arrow keys browse without applying settings.

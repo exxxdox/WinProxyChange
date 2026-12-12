@@ -514,8 +514,8 @@ fn saving_with_enter_keeps_window_shortcuts_available() {
     });
     let weak = ui.as_weak();
     ui.on_select_profile(move |index| weak.unwrap().set_selected(index));
-    // Three reset buttons and "discard" precede "save" in the tab order.
-    for _ in 0..5 {
+    // The theme selector, three reset buttons and discard precede save.
+    for _ in 0..6 {
         press_key(&ui, Key::Tab);
     }
     press_key(&ui, Key::Return);
@@ -533,6 +533,7 @@ fn keyboard_cannot_repeat_a_focused_action_during_notification() {
     let calls = Rc::new(Cell::new(0));
     let resets = calls.clone();
     ui.on_reset_settings(move |_| resets.set(resets.get() + 1));
+    press_key(&ui, Key::Tab); // Theme selector
     press_key(&ui, Key::Tab);
     press_key(&ui, Key::Return);
     assert_eq!(calls.get(), 1);
@@ -698,7 +699,7 @@ fn new_profile_action_only_fills_on_hover_and_keeps_keyboard_focus_visible() {
     assert_eq!(pixel(131), [255, 255, 255]);
     move_to(210.0);
     ui.set_dirty(false);
-    for _ in 0..4 {
+    for _ in 0..5 {
         press_key(&ui, Key::Tab);
     }
     assert_eq!(pixel(131), [255, 255, 255]);
@@ -721,6 +722,54 @@ fn creating_a_profile_focuses_the_name_field() {
         .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
     assert_eq!(ui.get_profile_name(), "A");
     assert!(ui.get_dirty());
+}
+
+#[test]
+fn system_theme_tracks_changes_and_manual_choices_override_them() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(940.0, 660.0));
+    let is_dark = || ui.window().take_snapshot().unwrap().as_bytes()[0] < 100;
+    assert_eq!(ui.get_theme_mode(), ThemeMode::System);
+    ui.invoke_system_theme_changed(true);
+    assert!(is_dark());
+    press_key(&ui, Key::Tab);
+    press_key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_theme_mode(), ThemeMode::Light);
+    assert!(!is_dark());
+    ui.invoke_system_theme_changed(false);
+    ui.invoke_system_theme_changed(true);
+    assert!(!is_dark());
+    press_key(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_theme_mode(), ThemeMode::System);
+    assert!(is_dark());
+    ui.invoke_system_theme_changed(false);
+    assert!(!is_dark());
+}
+
+#[test]
+fn switching_themes_updates_the_form_and_icon_without_losing_the_draft() {
+    let (ui, adapter) = test_window();
+    ui.set_ready(true);
+    ui.set_profile_name("Draft".into());
+    ui.set_dirty(true);
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    let sample = |x: usize, y: usize| {
+        let image = ui.window().take_snapshot().unwrap();
+        let offset = (y * image.width() as usize + x) * 4;
+        image.as_bytes()[offset..offset + 3].to_vec()
+    };
+    let light_icon = sample(28, 42);
+    click(&ui, 575.0, 30.0);
+    // Canvas, sidebar, editor and warning banner must change together.
+    for (x, y) in [(5, 5), (40, 195), (335, 240), (60, 502)] {
+        assert!(sample(x, y)[0] < 110, "still light at {x}, {y}");
+    }
+    assert_ne!(sample(28, 42), light_icon);
+    click(&ui, 500.0, 30.0);
+    assert!(sample(5, 5)[0] > 210);
+    assert_eq!(sample(28, 42), light_icon);
+    assert!(ui.get_dirty());
+    assert_eq!(ui.get_profile_name(), "Draft");
 }
 
 fn click(ui: &ProxyWindow, x: f32, y: f32) {
