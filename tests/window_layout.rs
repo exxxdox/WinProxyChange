@@ -522,6 +522,32 @@ fn escape_and_native_close_protect_unsaved_edits() {
 }
 
 #[test]
+fn new_profile_label_is_centered_in_the_sidebar() {
+    let (ui, adapter) = test_window();
+    ui.set_ready(true);
+    for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        for (width, height, center_y) in [(760.0, 560.0, 212.0), (940.0, 660.0, 240.0)] {
+            adapter.set_size(LogicalSize::new(width, height));
+            let snapshot = ui.window().take_snapshot().unwrap();
+            let px = |value: f32| (value * scale_factor).round() as usize;
+            // Measure the visible blue ink, since centering the layout can offset the label.
+            let mut columns = (px(34.0)..px(194.0)).filter(|&x| {
+                (px(center_y - 14.0)..px(center_y + 14.0))
+                    .any(|y| snapshot.as_bytes()[(y * snapshot.width() as usize + x) * 4] < 145)
+            });
+            let left = columns.next().expect("label is visible");
+            let right = columns.next_back().unwrap() + 1;
+            assert!(
+                (left + right).abs_diff(px(114.0) * 2) <= px(2.0),
+                "ink spans {left}..{right} at {width}×{height}, scale {scale_factor}"
+            );
+        }
+    }
+}
+
+#[test]
 fn creating_a_profile_focuses_the_name_field() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);

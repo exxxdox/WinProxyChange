@@ -347,9 +347,9 @@ export component ProxyWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
+                        // Center the label itself across the full sidebar button.
                         Action {
                             text: "新建配置";
-                            icon: @image-url("icons/plus.svg");
                             emphasis: Emphasis.soft;
                             horizontal-stretch: 1;
                             enabled: root.ready && !root.dirty;
