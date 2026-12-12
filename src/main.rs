@@ -207,7 +207,7 @@ mod desktop {
         let timer = Timer::default();
         let weak = ui.as_weak();
         let state = app.clone();
-        // Refresh only the header so polling cannot disrupt selection or unsaved edits.
+        // Update status and badges without replacing the list or disturbing a draft or drag.
         timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
             if let Some(ui) = weak.upgrade() {
                 refresh_current_status(&ui, &state.borrow());
@@ -271,7 +271,8 @@ mod desktop {
                     selected if to <= selected && selected < from => selected + 1,
                     selected => selected,
                 };
-                refresh_profiles(&ui, &app);
+                // A move also changes the row indices used by the live badges.
+                refresh(&ui, &app);
                 ui.set_selected(selected);
             }
             report(&ui, result, "配置顺序已保存。");
@@ -433,9 +434,12 @@ mod desktop {
     }
 
     fn refresh_current_status(ui: &ProxyWindow, app: &App) {
-        let [system, environment] = app.current_status(&Windows);
-        ui.set_system_status(system.into());
-        ui.set_environment_status(environment.into());
+        let [system, environment] = app.current_status_details(&Windows);
+        let row = |index: Option<usize>| index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
+        ui.set_system_status(system.text.into());
+        ui.set_environment_status(environment.text.into());
+        ui.set_system_profile(row(system.profile_index));
+        ui.set_environment_profile(row(environment.profile_index));
     }
 
     fn load_form(ui: &ProxyWindow, app: &App, index: i32) {

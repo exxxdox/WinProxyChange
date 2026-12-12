@@ -1,8 +1,29 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "controls.slint";
 
+component ScopeBadge inherits Rectangle {
+    in property <bool> system;
+    in property <bool> selected;
+    width: 32px;
+    height: 20px;
+    border-radius: 5px;
+    // Keep the system label distinct even on a blue selection background.
+    background: root.selected ? Theme.surface : root.system ? Theme.soft : Theme.secondary-soft;
+    Text {
+        text: root.system ? "系统" : "环境";
+        font-size: 11px;
+        font-weight: 600;
+        color: root.system ? Theme.accent : Theme.secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
 component ProfileRow inherits Rectangle {
     in property <string> name;
+    in property <bool> system;
+    in property <bool> environment;
     in property <bool> selected;
     in property <bool> hovered;
     in property <bool> lifted;
@@ -10,9 +31,9 @@ component ProfileRow inherits Rectangle {
     border-radius: 8px;
     background: lifted ? Theme.surface : selected ? Theme.soft : hovered ? Theme.canvas : transparent;
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 6px;
+        padding-left: 9px;
+        padding-right: 7px;
+        spacing: 4px;
         Text {
             text: root.name;
             color: root.selected || root.lifted ? Theme.accent : Theme.ink;
@@ -21,6 +42,15 @@ component ProfileRow inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
             accessible-role: none;
+        }
+        if root.system : ScopeBadge {
+            y: (parent.height - self.height) / 2;
+            system: true;
+            selected: root.selected;
+        }
+        if root.environment : ScopeBadge {
+            y: (parent.height - self.height) / 2;
+            selected: root.selected;
         }
         if root.show-grip : Image {
             width: 12px;
@@ -37,6 +67,8 @@ component ProfileRow inherits Rectangle {
 export component ProfileList inherits Rectangle {
     in property <[StandardListViewItem]> model;
     in property <int> selected;
+    in property <int> system-profile: -1;
+    in property <int> environment-profile: -1;
     in property <bool> enabled;
     in property <bool> can-activate;
     callback select-row(int);
@@ -103,7 +135,8 @@ export component ProfileList inherits Rectangle {
             width: list.visible-width;
             height: root.row-height;
             accessible-role: list-item;
-            accessible-label: item.text;
+            accessible-label: item.text + (i == root.system-profile ? "，系统代理" : "")
+                + (i == root.environment-profile ? "，环境变量" : "");
             accessible-item-selectable: root.enabled;
             accessible-item-selected: i == root.selected;
             accessible-item-index: i;
@@ -116,6 +149,8 @@ export component ProfileList inherits Rectangle {
                 height: parent.height - 4px;
                 visible: !root.preview || i != root.source;
                 name: item.text;
+                system: i == root.system-profile;
+                environment: i == root.environment-profile;
                 selected: i == root.selected;
                 hovered: root.enabled && touch.has-hover && !root.dragging;
                 show-grip: root.enabled && root.model.length > 1;
@@ -183,6 +218,8 @@ export component ProfileList inherits Rectangle {
         width: root.width - root.gutter - 6px;
         height: root.row-height - 4px;
         name: root.model[root.source].text;
+        system: root.source == root.system-profile;
+        environment: root.source == root.environment-profile;
         lifted: true;
         show-grip: true;
         border-width: 1px;

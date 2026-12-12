@@ -247,6 +247,8 @@ export component ProxyWindow inherits Window {
 
     in property <[StandardListViewItem]> profiles;
     in property <int> selected: -1;
+    in property <int> system-profile: -1;
+    in property <int> environment-profile: -1;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
     in property <bool> system-needs-recovery;
@@ -503,6 +505,8 @@ export component ProxyWindow inherits Window {
                             preferred-height: 0px;
                             model: root.profiles;
                             selected: root.selected;
+                            system-profile: root.system-profile;
+                            environment-profile: root.environment-profile;
                             enabled: root.ready && !root.dirty && root.confirmation == Confirmation.none;
                             can-activate: root.can-apply-both;
                             select-row(index) => { root.select-profile(index); }

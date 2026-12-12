@@ -226,6 +226,22 @@ struct State {
     legacy_pending: bool,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct ScopeStatus {
+    pub text: String,
+    /// Index in the current profile order, only when exactly one profile matches.
+    pub profile_index: Option<usize>,
+}
+
+impl ScopeStatus {
+    fn unmarked(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            profile_index: None,
+        }
+    }
+}
+
 pub struct App {
     path: PathBuf,
     state: State,
@@ -266,12 +282,19 @@ impl App {
     }
 
     pub fn current_status(&self, backend: &impl Backend) -> [String; 2] {
+        self.current_status_details(backend)
+            .map(|status| status.text)
+    }
+
+    /// Capture labels and matching rows together so a status suffix or a profile
+    /// named like a status message cannot change which row gets marked.
+    pub fn current_status_details(&self, backend: &impl Backend) -> [ScopeStatus; 2] {
         // Read each store independently so one inaccessible setting cannot hide the other.
         let system = backend.read(Scope::System).map_or_else(
-            |_| "读取失败".into(),
+            |_| ScopeStatus::unmarked("读取失败"),
             |live| {
                 let mut status = if live.flags & MANUAL_PROXY == 0 {
-                    "手动代理已关闭".into()
+                    ScopeStatus::unmarked("手动代理已关闭")
                 } else {
                     self.matching_status("已开启，未匹配配置", |profile| {
                         profile.endpoint().eq_ignore_ascii_case(&live.server)
@@ -279,16 +302,18 @@ impl App {
                     })
                 };
                 if live.flags & AUTO_PROXY_FLAGS != 0 {
-                    status.push_str("，自动代理已启用");
+                    status.text.push_str("，自动代理已启用");
                 }
                 status
             },
         );
         let environment = backend.read(Scope::Environment).map_or_else(
-            |_| "读取失败".into(),
+            |_| ScopeStatus::unmarked("读取失败"),
             |live| match &live.env {
-                [None, None, None] => "未设置 HTTP(S)_PROXY".into(),
-                [None, None, Some(_)] => "未设置 HTTP(S)_PROXY，仅设置 NO_PROXY".into(),
+                [None, None, None] => ScopeStatus::unmarked("未设置 HTTP(S)_PROXY"),
+                [None, None, Some(_)] => {
+                    ScopeStatus::unmarked("未设置 HTTP(S)_PROXY，仅设置 NO_PROXY")
+                }
                 [http, https, _] => {
                     let fallback = match (http.is_some(), https.is_some()) {
                         (true, false) => "仅设置 HTTP_PROXY，未匹配配置",
@@ -312,12 +337,23 @@ impl App {
         [system, environment]
     }
 
-    fn matching_status(&self, fallback: &str, mut matches: impl FnMut(&Profile) -> bool) -> String {
-        let mut candidates = self.profiles().iter().filter(|profile| matches(profile));
+    fn matching_status(
+        &self,
+        fallback: &str,
+        mut matches: impl FnMut(&Profile) -> bool,
+    ) -> ScopeStatus {
+        let mut candidates = self
+            .profiles()
+            .iter()
+            .enumerate()
+            .filter(|(_, profile)| matches(profile));
         match (candidates.next(), candidates.next()) {
-            (_, Some(_)) => "匹配多个已保存配置".into(),
-            (Some(profile), None) => profile.name.clone(),
-            (None, None) => fallback.into(),
+            (_, Some(_)) => ScopeStatus::unmarked("匹配多个已保存配置"),
+            (Some((index, profile)), None) => ScopeStatus {
+                text: profile.name.clone(),
+                profile_index: Some(index),
+            },
+            (None, None) => ScopeStatus::unmarked(fallback),
         }
     }
 

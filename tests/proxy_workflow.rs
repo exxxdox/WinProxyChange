@@ -636,6 +636,69 @@ fn reset_failure_rolls_back_and_can_be_retried() {
 }
 
 #[test]
+fn status_indices_follow_live_scopes_through_reordering_and_external_changes() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.save_profile(None, profile("Office", "localhost", "8888"))
+        .unwrap();
+    let indices = |app: &App, windows: &FakeWindows| {
+        app.current_status_details(windows)
+            .map(|status| status.profile_index)
+    };
+    assert_eq!(indices(&app, &windows), [None, None]);
+    app.apply(0, Scope::Both, &mut windows).unwrap();
+    assert_eq!(indices(&app, &windows), [Some(0), Some(0)]);
+
+    app.apply(1, Scope::Environment, &mut windows).unwrap();
+    windows.current.flags |= 8;
+    let [system, environment] = app.current_status_details(&windows);
+    assert_eq!(system.text, "Local，自动代理已启用");
+    assert_eq!(environment.text, "Office");
+    assert_eq!(
+        [system.profile_index, environment.profile_index],
+        [Some(0), Some(1)]
+    );
+    app.move_profile(1, 0).unwrap();
+    assert_eq!(indices(&app, &windows), [Some(1), Some(0)]);
+
+    windows.unreadable = Some(Scope::System);
+    assert_eq!(indices(&app, &windows), [None, Some(0)]);
+    windows.unreadable = Some(Scope::Environment);
+    assert_eq!(indices(&app, &windows), [Some(1), None]);
+    windows.unreadable = None;
+    windows.current.bypass.clear();
+    windows.current.env[2] = None;
+    assert_eq!(indices(&app, &windows), [None, None]);
+}
+
+#[test]
+fn ambiguous_matches_suppress_only_the_affected_profile_marker() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    app.save_profile(None, profile("Local", "localhost", "8080"))
+        .unwrap();
+    app.apply(0, Scope::Both, &mut windows).unwrap();
+    let mut other = profile("Other", "localhost", "8080");
+    other.no_proxy.clear();
+    app.save_profile(None, other).unwrap();
+    let [system, environment] = app.current_status_details(&windows);
+    assert_eq!(system.text, "匹配多个已保存配置");
+    assert_eq!(system.profile_index, None);
+    assert_eq!(environment.profile_index, Some(0));
+
+    let mut other = profile("Other", "localhost", "8080");
+    other.windows_bypass.clear();
+    app.save_profile(Some(1), other).unwrap();
+    let [system, environment] = app.current_status_details(&windows);
+    assert_eq!(system.profile_index, Some(0));
+    assert_eq!(environment.profile_index, None);
+}
+
+#[test]
 fn current_status_reflects_external_changes_even_after_an_application() {
     let dir = tempdir().unwrap();
     let mut app = App::open(dir.path()).unwrap();

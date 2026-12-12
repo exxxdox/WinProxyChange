@@ -132,6 +132,45 @@ fn double_click_applies_the_clicked_profile_once_and_obeys_both_scope_guards() {
 }
 
 #[test]
+fn profile_badges_follow_live_scopes_independently_of_selection() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 704.0));
+    ui.set_ready(true);
+    ui.set_profiles(
+        Rc::new(VecModel::from_iter(
+            ["A", "B", "C"].map(StandardListViewItem::from),
+        ))
+        .into(),
+    );
+    ui.set_selected(2);
+    let badges = |index: usize| {
+        let image = ui.window().take_snapshot().unwrap();
+        let center = FIRST_ROW_Y as usize + index * ROW_HEIGHT as usize;
+        // Sample the badge fills away from the label, grip and selection highlight.
+        let contains = |rgb: [u8; 3]| {
+            (center - 10..center + 10).any(|y| {
+                (85..172).any(|x| {
+                    let offset = (y * image.width() as usize + x) * 4;
+                    image.as_bytes()[offset..offset + 3] == rgb
+                })
+            })
+        };
+        (contains([235, 241, 255]), contains([241, 235, 255]))
+    };
+    assert_eq!(badges(0), (false, false));
+    ui.set_system_profile(0);
+    ui.set_environment_profile(1);
+    assert_eq!(badges(0), (true, false));
+    assert_eq!(badges(1), (false, true));
+    ui.set_environment_profile(0);
+    assert_eq!(badges(0), (true, true));
+    assert_eq!(badges(1), (false, false));
+    ui.set_system_profile(-1);
+    assert_eq!(badges(0), (false, true));
+    assert_eq!(ui.get_selected(), 2);
+}
+
+#[test]
 fn profile_navigation_and_dragging_do_not_arm_double_clicks() {
     let (ui, adapter) = test_window();
     adapter.set_size(LogicalSize::new(760.0, 704.0));
