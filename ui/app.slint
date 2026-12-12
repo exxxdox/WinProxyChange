@@ -113,7 +113,7 @@ component StatusCard inherits Panel {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 3px;
-            FieldLabel { text: root.label; }
+            FieldLabel { text: root.label; font-size: 12px; }
             Text {
                 text: root.status;
                 color: Theme.ink;
@@ -121,8 +121,15 @@ component StatusCard inherits Panel {
                 font-weight: 600;
                 wrap: word-wrap;
                 overflow: elide;
-                max-height: 42px;
+                // Give the renderer an explicit two-line limit, even for 80-character names.
+                height: min(40px, self.preferred-height);
                 vertical-alignment: center;
+                if self.preferred-height > self.height : Tooltip {
+                    VerticalLayout {
+                        padding: 10px;
+                        Text { width: 260px; text: root.status; color: Palette.foreground; wrap: char-wrap; }
+                    }
+                }
             }
         }
         Action {
@@ -143,7 +150,7 @@ enum Confirmation { none, delete, exit }
 component ThemeSelector inherits FocusScope {
     in property <ThemeMode> mode;
     callback select(ThemeMode);
-    width: 250px;
+    width: 118px;
     height: 36px;
     accessible-role: groupbox;
     accessible-label: "颜色主题";
@@ -169,7 +176,7 @@ component ThemeSelector inherits FocusScope {
             ] : segment := Rectangle {
                 property <bool> active: root.mode == option.mode;
                 property <color> ink: self.active ? Theme.accent : Theme.muted;
-                width: option.mode == ThemeMode.system ? 98px : 71px;
+                width: 36px;
                 border-radius: 6px;
                 background: self.active ? Theme.soft : touch.has-hover ? Theme.hover : transparent;
                 border-width: 2px;
@@ -179,26 +186,14 @@ component ThemeSelector inherits FocusScope {
                 accessible-checked: self.active;
                 accessible-label: option.label;
                 accessible-action-default => { root.select(option.mode); }
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 5px;
-                    Image {
-                        width: 16px;
-                        height: 16px;
-                        y: (parent.height - self.height) / 2;
-                        source: option.icon;
-                        colorize: segment.ink;
-                        accessible-role: none;
-                    }
-                    Text {
-                        text: option.label;
-                        color: segment.ink;
-                        font-size: 13px;
-                        font-weight: segment.active ? 600 : 400;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
+                Image {
+                    width: 17px;
+                    height: 17px;
+                    source: option.icon;
+                    colorize: segment.ink;
+                    accessible-role: none;
                 }
+                Tooltip { text: @markdown("\{option.label}"); }
                 touch := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     clicked => { root.select(option.mode); }
@@ -256,8 +251,8 @@ export component ProxyWindow inherits Window {
     in property <bool> notifying;
     in property <string> notification-error;
     in property <bool> ready;
-    in property <string> message;
-    in property <bool> message-error;
+    out property <string> message;
+    private property <bool> message-error;
     in-out property <bool> dirty;
     in-out property <string> profile-name <=> name-field.value;
     in-out property <string> host <=> host-field.value;
@@ -289,12 +284,23 @@ export component ProxyWindow inherits Window {
     private property <Confirmation> confirmation;
     private property <bool> editing: root.dirty || root.selected < 0;
 
-    // Do not let empty lines push the recovery or notification text below the viewport.
-    private property <string> feedback-message: root.dirty && !root.message-error
-        ? "尚未保存。按 Ctrl+S 保存配置后即可应用。"
-        : root.message != "" || root.recovery-message != "" || root.has-error || root.notifying
-        ? root.message : root.selected < 0 ? "填写名称、地址和端口，保存后即可应用。"
-        : "切换环境变量后，已打开的终端可能需要重启。";
+    // Keep the action targets fixed during broadcasts and ordinary success messages.
+    private property <bool> success: root.message != "" && !root.message-error && !root.notifying;
+    changed dirty => {
+        // A saved result describes the previous draft as soon as editing resumes.
+        if root.dirty && !root.message-error { root.message = ""; }
+    }
+    public function report-result(value: string, failed: bool) {
+        root.message-error = failed;
+        root.message = value;
+        // Repeating the same action must still grant a full reading interval.
+        if root.success { expiry.restart(); }
+    }
+    expiry := Timer {
+        interval: 5s;
+        running: root.success;
+        triggered => { if root.success { root.message = ""; } }
+    }
     pure function join-lines(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : first + "\n" + second;
     }
@@ -378,7 +384,7 @@ export component ProxyWindow inherits Window {
                 }
                 SectionTitle {
                     text: "Windows 代理切换";
-                    font-size: 23px;
+                    font-size: 21px;
                     horizontal-stretch: 1;
                 }
                 ThemeSelector {
@@ -390,6 +396,13 @@ export component ProxyWindow inherits Window {
                             root.theme-selected(mode);
                         }
                     }
+                }
+                // Separate the appearance controls from the action that changes both scopes.
+                Rectangle {
+                    width: 1px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    background: Theme.border;
                 }
                 Action {
                     icon: @image-url("icons/power.svg");
@@ -614,49 +627,79 @@ export component ProxyWindow inherits Window {
                                 edited => { root.dirty = true; }
                             }
                         }
-
-                        Rectangle { height: 1px; background: Theme.border; }
-                        // Keep the three destinations stationary when saving a draft enables them.
-                        HorizontalLayout {
-                            height: 40px;
-                            spacing: 8px;
-                            FieldLabel {
-                                text: "应用范围";
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            Action {
-                                height: 40px;
-                                icon: @image-url("icons/monitor.svg");
-                                text: "仅系统代理";
-                                enabled: root.can-apply && !root.system-needs-recovery;
-                                clicked => { root.apply-profile(ApplyScope.system); }
-                            }
-                            Action {
-                                height: 40px;
-                                icon: @image-url("icons/terminal.svg");
-                                text: "仅环境变量";
-                                enabled: root.can-apply && !root.environment-needs-recovery;
-                                clicked => { root.apply-profile(ApplyScope.environment); }
-                            }
-                            Action {
-                                height: 40px;
-                                icon: @image-url("icons/layers.svg");
-                                text: "同时应用";
-                                emphasis: Emphasis.primary;
-                                enabled: root.can-apply-both;
-                                clicked => { root.apply-profile(ApplyScope.both); }
-                            }
-                        }
                     }
                 }
             }
 
-            Rectangle {
-                // Keep feedback stationary when a broadcast starts or recovery actions appear.
+            // Reuse the left side of the action bar so idle windows need no separate footer.
+            Panel {
+                height: 64px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+                    Rectangle {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-right: 8px;
+                            if root.notifying || root.success || root.dirty : Image {
+                                width: 18px;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                source: root.success ? @image-url("icons/check.svg") : @image-url("icons/info.svg");
+                                colorize: summary.color;
+                                accessible-role: none;
+                            }
+                            summary := Text {
+                                text: root.notifying ? "正在通知其他应用刷新环境变量…"
+                                    : root.success ? root.message
+                                    : root.dirty ? "尚未保存。按 Ctrl+S 保存后即可应用。"
+                                    : !root.ready ? "配置不可用"
+                                    : root.selected < 0 ? "填写名称、地址和端口，保存后即可应用。"
+                                    : "已选配置   " + root.profile-name;
+                                color: root.notifying ? Theme.info-ink : root.success ? Theme.success-ink
+                                    : root.dirty ? Theme.warning-ink : Theme.muted;
+                                font-size: 13px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Action {
+                        height: 40px;
+                        icon: @image-url("icons/monitor.svg");
+                        text: "仅系统代理";
+                        enabled: root.can-apply && !root.system-needs-recovery;
+                        clicked => { root.apply-profile(ApplyScope.system); }
+                    }
+                    Action {
+                        height: 40px;
+                        icon: @image-url("icons/terminal.svg");
+                        text: "仅环境变量";
+                        enabled: root.can-apply && !root.environment-needs-recovery;
+                        clicked => { root.apply-profile(ApplyScope.environment); }
+                    }
+                    Action {
+                        height: 40px;
+                        icon: @image-url("icons/layers.svg");
+                        text: "同时应用";
+                        emphasis: Emphasis.primary;
+                        enabled: root.can-apply-both;
+                        clicked => { root.apply-profile(ApplyScope.both); }
+                    }
+                }
+            }
+
+            // Errors and recovery instructions must remain visible until resolved.
+            if root.has-error || root.recovery-message != "" : Rectangle {
                 height: 52px;
-                background: root.has-error ? Theme.error-surface
-                    : root.recovery-message != "" || root.dirty ? Theme.warning-surface : Theme.info-surface;
+                background: root.has-error ? Theme.error-surface : Theme.warning-surface;
                 border-radius: 8px;
                 HorizontalLayout {
                     padding: 8px;
@@ -683,10 +726,9 @@ export component ProxyWindow inherits Window {
                             y: 0px;
                             width: feedback-scroll.content-width - 16px;
                             height: feedback-scroll.content-height;
-                            text: root.join-lines(root.join-lines(root.recovery-message, root.feedback-message),
-                                root.notifying ? "正在通知其他应用刷新环境变量…" : root.notification-error);
-                            color: root.has-error ? Theme.error-ink
-                                : root.recovery-message != "" || root.dirty ? Theme.warning-ink : Theme.info-ink;
+                            text: root.join-lines(root.join-lines(root.recovery-message, root.message-error ? root.message : ""),
+                                root.notification-error);
+                            color: root.has-error ? Theme.error-ink : Theme.warning-ink;
                             font-size: 13px;
                             wrap: word-wrap;
                             vertical-alignment: center;

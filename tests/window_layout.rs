@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -12,17 +12,25 @@ slint::include_modules!();
 const FIRST_ROW_Y: f32 = 254.0;
 const ROW_HEIGHT: f32 = 44.0;
 
-struct LayoutPlatform(Rc<MinimalSoftwareWindow>);
+struct LayoutPlatform(Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>);
 
 impl Platform for LayoutPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
     }
+
+    fn duration_since_start(&self) -> Duration {
+        self.1.get()
+    }
 }
 
 fn test_window() -> (ProxyWindow, Rc<MinimalSoftwareWindow>) {
+    window_with_clock(Rc::default())
+}
+
+fn window_with_clock(clock: Rc<Cell<Duration>>) -> (ProxyWindow, Rc<MinimalSoftwareWindow>) {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(LayoutPlatform(adapter.clone(), clock))).unwrap();
     let ui = ProxyWindow::new().unwrap();
     ui.show().unwrap();
     (ui, adapter)
@@ -399,6 +407,76 @@ fn bypass_scrollbars_do_not_cover_wrapped_text() {
 }
 
 #[test]
+fn long_status_names_do_not_paint_over_the_gap_or_editor() {
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    let (ui, adapter) = window_with_clock(clock.clone());
+    ui.set_ready(true);
+    ui.set_selected(0);
+    ui.set_profile_name("长".repeat(80).into());
+    for (w, h, gap) in [(760.0, 560.0, 132), (940.0, 660.0, 156)] {
+        adapter.set_size(LogicalSize::new(w, h));
+        ui.set_system_status("本机".into());
+        ui.set_environment_status("公司".into());
+        let before = ui.window().take_snapshot().unwrap();
+        ui.set_system_status("长".repeat(80).into());
+        ui.set_environment_status("W".repeat(80).into());
+        let after = ui.window().take_snapshot().unwrap();
+        let start = gap * before.width() as usize * 4;
+        assert!(before.as_bytes()[start..] == after.as_bytes()[start..]);
+    }
+    // A long status should open a bounded tooltip, not cover the entire window.
+    let before = ui.window().take_snapshot().unwrap();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(130.0, 117.0),
+    });
+    clock.set(Duration::from_secs(1));
+    slint::platform::update_timers_and_animations();
+    let after = ui.window().take_snapshot().unwrap();
+    let changed = |x: usize| {
+        (130..260).any(|y| {
+            let p = (y * before.width() as usize + x) * 4;
+            before.as_bytes()[p..p + 4] != after.as_bytes()[p..p + 4]
+        })
+    };
+    assert!(changed(150));
+    assert!(!changed(600));
+}
+
+#[test]
+fn feedback_expires_only_after_the_latest_success_and_finished_broadcast() {
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    let (ui, adapter) = window_with_clock(clock.clone());
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    let advance = |seconds| {
+        slint::platform::update_timers_and_animations();
+        clock.set(clock.get() + Duration::from_secs(seconds));
+        slint::platform::update_timers_and_animations();
+    };
+    ui.invoke_report_result("已保存".into(), false);
+    advance(4);
+    ui.invoke_report_result("已保存".into(), false);
+    advance(2);
+    assert_eq!(ui.get_message(), "已保存");
+    advance(4);
+    assert_eq!(ui.get_message(), "");
+    ui.invoke_report_result("已应用".into(), false);
+    ui.set_notifying(true);
+    advance(8);
+    ui.set_notifying(false);
+    assert_eq!(ui.get_message(), "已应用");
+    advance(6);
+    assert_eq!(ui.get_message(), "");
+    // Editing immediately after a save should never leave a stale "saved" message.
+    ui.invoke_report_result("已保存".into(), false);
+    ui.set_dirty(true);
+    advance(0);
+    assert_eq!(ui.get_message(), "");
+    ui.invoke_report_result("读取失败".into(), true);
+    advance(30);
+    assert_eq!(ui.get_message(), "读取失败");
+}
+
+#[test]
 fn applying_both_keeps_the_form_in_place_during_notification() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);
@@ -415,7 +493,10 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
         let ui = weak.unwrap();
         ui.set_system_status("本机代理".into());
         ui.set_environment_status("本机代理".into());
-        ui.set_message("已应用到系统代理和环境变量。已打开的终端可能需要重启。".into());
+        ui.invoke_report_result(
+            "已应用到系统代理和环境变量。已打开的终端可能需要重启。".into(),
+            false,
+        );
         ui.set_notifying(true);
     });
 
@@ -424,8 +505,9 @@ fn applying_both_keeps_the_form_in_place_during_notification() {
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         for (width, height) in [(760.0, 560.0), (940.0, 660.0), (940.0, 744.0)] {
             adapter.set_size(LogicalSize::new(width, height));
-            ui.set_message("".into());
+            ui.invoke_report_result("".into(), false);
             let before = footer_top(&ui);
+            assert!(before >= ((height - 90.0) * scale_factor) as u32);
 
             ui.invoke_apply_profile(ApplyScope::Both);
             let pending = footer_top(&ui);
@@ -462,7 +544,7 @@ fn recovery_and_notification_actions_fit_at_minimum_height() {
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         adapter.set_size(LogicalSize::new(760.0, 560.0));
         ui.set_environment_needs_recovery(true);
-        ui.set_message("已关闭系统代理。".into());
+        ui.invoke_report_result("已关闭系统代理。".into(), false);
         ui.set_notification_error("通知其他应用刷新环境变量失败，请重试。".into());
 
         let snapshot = ui.window().take_snapshot().unwrap();
@@ -594,7 +676,15 @@ fn compact_scope_buttons_apply_only_to_available_destinations() {
     ui.on_apply_profile(move |scope| calls.set(Some(scope)));
     let check = |system, environment, both| {
         for (x, expected) in [(416.0, system), (545.0, environment), (670.0, both)] {
-            click(&ui, x, 450.0);
+            click(
+                &ui,
+                x,
+                if ui.get_system_needs_recovery() || ui.get_environment_needs_recovery() {
+                    454.0
+                } else {
+                    516.0
+                },
+            );
             assert_eq!(applied.take(), expected, "at x={x}");
         }
     };
@@ -798,15 +888,17 @@ fn switching_themes_updates_the_form_and_icon_without_losing_the_draft() {
         image.as_bytes()[offset..offset + 3].to_vec()
     };
     let light_icon = sample(28, 42);
-    click(&ui, 575.0, 30.0);
-    // Canvas, sidebar, editor and warning banner must change together.
+    click(&ui, 582.0, 30.0);
+    // Canvas, sidebar, editor and action bar must change together.
     for (x, y) in [(5, 5), (40, 195), (335, 240), (60, 502)] {
         assert!(sample(x, y)[0] < 110, "still light at {x}, {y}");
     }
     assert_ne!(sample(28, 42), light_icon);
-    click(&ui, 500.0, 30.0);
+    click(&ui, 544.0, 30.0);
     assert!(sample(5, 5)[0] > 210);
     assert_eq!(sample(28, 42), light_icon);
+    click(&ui, 510.0, 30.0);
+    assert_eq!(ui.get_theme_mode(), ThemeMode::System);
     assert!(ui.get_dirty());
     assert_eq!(ui.get_profile_name(), "Draft");
 }
@@ -827,14 +919,15 @@ fn click(ui: &ProxyWindow, x: f32, y: f32) {
 
 fn footer_top(ui: &ProxyWindow) -> u32 {
     let pixels = ui.window().take_snapshot().unwrap();
-    // The footer and form share a vertical layout, so a moving footer resizes the form.
+    // Find the last panel below the canvas gap without depending on the feedback color.
     let x = pixels.width() as usize / 2;
     pixels
         .as_bytes()
         .chunks_exact(pixels.width() as usize * 4)
         .enumerate()
-        .skip(pixels.height() as usize / 2)
-        .find(|(_, row)| row[x * 4..x * 4 + 4] == [234, 240, 252, 255])
+        .rev()
+        .skip_while(|(_, row)| row[x * 4..x * 4 + 4] == [244, 246, 251, 255])
+        .find(|(_, row)| row[x * 4..x * 4 + 4] == [244, 246, 251, 255])
         .map(|(y, _)| y as u32)
         .expect("status footer is visible")
 }

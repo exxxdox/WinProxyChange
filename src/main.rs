@@ -461,12 +461,10 @@ mod desktop {
     }
 
     fn report(ui: &ProxyWindow, result: io::Result<()>, success: &str) {
-        ui.set_message_error(result.is_err());
-        ui.set_message(
-            result
-                .err()
-                .map_or_else(|| success.into(), |error| error.to_string().into()),
-        );
+        match result {
+            Ok(()) => ui.invoke_report_result(success.into(), false),
+            Err(error) => ui.invoke_report_result(error.to_string().into(), true),
+        }
     }
 
     #[cfg(test)]
