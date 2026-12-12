@@ -438,6 +438,10 @@ mod desktop {
         let row = |index: Option<usize>| index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
         ui.set_system_status(system.text.into());
         ui.set_environment_status(environment.text.into());
+        ui.set_system_overview(system.overview.into());
+        ui.set_environment_overview(environment.overview.into());
+        ui.set_system_port(system.port.unwrap_or_default().into());
+        ui.set_environment_port(environment.port.unwrap_or_default().into());
         ui.set_system_profile(row(system.profile_index));
         ui.set_environment_profile(row(environment.profile_index));
     }

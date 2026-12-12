@@ -77,6 +77,51 @@ component BypassField inherits VerticalLayout {
     }
 }
 
+component ScopeLabel inherits Rectangle {
+    in property <bool> system;
+    width: 44px;
+    height: 24px;
+    border-radius: 6px;
+    background: system ? Theme.soft : Theme.secondary-soft;
+    Text {
+        text: root.system ? "系统" : "环境";
+        color: root.system ? Theme.accent : Theme.secondary;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component OverviewValue inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> port;
+    in property <length> available;
+    // Keep the port legible when only the start of a long host fits.
+    host := Text {
+        width: min(self.preferred-width, root.available - suffix.preferred-width);
+        text: root.text;
+        font-size: root.port > 0 ? 16px : 14px;
+        font-weight: root.port > 0 ? 600 : 400;
+        color: root.port > 0 ? Theme.ink : Theme.muted;
+        vertical-alignment: center;
+        overflow: elide;
+        if self.preferred-width > self.width : Tooltip {
+            VerticalLayout {
+                padding: 10px;
+                Text { width: 260px; text: root.text + suffix.text; color: Palette.foreground; wrap: char-wrap; }
+            }
+        }
+    }
+    suffix := Text {
+        text: root.port > 0 ? ":" + root.port : "";
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.ink;
+        vertical-alignment: center;
+    }
+}
+
 component StatusCard inherits Panel {
     in property <string> label;
     in property <string> status;
@@ -244,6 +289,12 @@ export component ProxyWindow inherits Window {
     in property <int> selected: -1;
     in property <int> system-profile: -1;
     in property <int> environment-profile: -1;
+    in property <string> system-overview: "待读取";
+    in property <string> environment-overview: "待读取";
+    in property <int> system-port;
+    in property <int> environment-port;
+    // Two profiles may share an address but have different bypass rules.
+    out property <bool> shared-profile: root.system-profile >= 0 && root.system-profile == root.environment-profile;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
     in property <bool> system-needs-recovery;
@@ -376,16 +427,42 @@ export component ProxyWindow inherits Window {
             HorizontalLayout {
                 height: 38px;
                 spacing: 12px;
-                Image {
-                    width: 36px;
-                    height: 36px;
-                    source: root.theme-icon;
-                    accessible-role: none;
-                }
-                SectionTitle {
-                    text: "Windows 代理切换";
-                    font-size: 21px;
+                overview := Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    // Bound each address independently so long hostnames cannot push out the controls.
+                    property <length> value-width: (self.width - 2 * system-label.width - 4 * 10px - 1px) / 2;
+                    HorizontalLayout {
+                        x: 0px;
+                        width: 100%;
+                        height: 100%;
+                        alignment: start;
+                        spacing: 10px;
+                        system-label := ScopeLabel {
+                            y: (parent.height - self.height) / 2;
+                            system: true;
+                        }
+                        if !root.shared-profile : OverviewValue {
+                            text: root.system-overview;
+                            port: root.system-port;
+                            available: overview.value-width;
+                        }
+                        if !root.shared-profile : Rectangle {
+                            width: 1px;
+                            height: 18px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.border;
+                        }
+                        ScopeLabel {
+                            y: (parent.height - self.height) / 2;
+                        }
+                        OverviewValue {
+                            text: root.environment-overview;
+                            port: root.environment-port;
+                            available: root.shared-profile ? overview.width - 2 * system-label.width - 20px
+                                : overview.value-width;
+                        }
+                    }
                 }
                 ThemeSelector {
                     y: (parent.height - self.height) / 2;

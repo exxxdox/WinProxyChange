@@ -876,7 +876,53 @@ fn system_theme_tracks_changes_and_manual_choices_override_them() {
 }
 
 #[test]
-fn switching_themes_updates_the_form_and_icon_without_losing_the_draft() {
+fn header_merges_only_the_same_profile_and_keeps_controls_reachable() {
+    let (ui, adapter) = test_window();
+    adapter.set_size(LogicalSize::new(760.0, 560.0));
+    ui.set_ready(true);
+    assert!(!ui.get_shared_profile());
+    ui.set_system_profile(0);
+    ui.set_environment_profile(1);
+    ui.set_system_overview("127.0.0.1".into());
+    ui.set_environment_overview("127.0.0.1".into());
+    ui.set_system_port(7890);
+    ui.set_environment_port(7890);
+    // Different bypass rules can give two distinct profiles the same address.
+    assert!(!ui.get_shared_profile());
+    let snapshot = || ui.window().take_snapshot().unwrap();
+    let split = snapshot();
+    ui.set_environment_profile(0);
+    assert!(ui.get_shared_profile());
+    let shared = snapshot();
+    let header = 760 * 58 * 4;
+    assert!(split.as_bytes()[..header] != shared.as_bytes()[..header]);
+    ui.set_host("draft.example.test".into());
+    ui.set_port("8000".into());
+    ui.set_dirty(true);
+    assert!(&snapshot().as_bytes()[..header] == &shared.as_bytes()[..header]);
+    ui.set_environment_profile(1);
+    let long = format!("{}example.test", "subdomain.".repeat(20));
+    ui.set_system_overview(long.as_str().into());
+    ui.set_environment_overview(long.into());
+    ui.set_environment_port(12345);
+    let before = snapshot();
+    ui.set_environment_port(54321);
+    assert!(
+        snapshot().as_bytes()[..header] != before.as_bytes()[..header],
+        "even a long hostname must leave its port visible"
+    );
+    let calls = Rc::new(Cell::new(None));
+    let reset = calls.clone();
+    ui.on_reset_settings(move |scope| reset.set(Some(scope)));
+    let _ = snapshot();
+    click(&ui, 582.0, 30.0);
+    assert_eq!(ui.get_theme_mode(), ThemeMode::Dark);
+    click(&ui, 680.0, 30.0);
+    assert_eq!(calls.get(), Some(ApplyScope::Both));
+}
+
+#[test]
+fn switching_themes_updates_the_form_without_losing_the_draft() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);
     ui.set_profile_name("Draft".into());
@@ -887,16 +933,13 @@ fn switching_themes_updates_the_form_and_icon_without_losing_the_draft() {
         let offset = (y * image.width() as usize + x) * 4;
         image.as_bytes()[offset..offset + 3].to_vec()
     };
-    let light_icon = sample(28, 42);
     click(&ui, 582.0, 30.0);
     // Canvas, sidebar, editor and action bar must change together.
     for (x, y) in [(5, 5), (40, 195), (335, 240), (60, 502)] {
         assert!(sample(x, y)[0] < 110, "still light at {x}, {y}");
     }
-    assert_ne!(sample(28, 42), light_icon);
     click(&ui, 544.0, 30.0);
     assert!(sample(5, 5)[0] > 210);
-    assert_eq!(sample(28, 42), light_icon);
     click(&ui, 510.0, 30.0);
     assert_eq!(ui.get_theme_mode(), ThemeMode::System);
     assert!(ui.get_dirty());

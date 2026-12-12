@@ -229,14 +229,20 @@ struct State {
 #[derive(Debug, Eq, PartialEq)]
 pub struct ScopeStatus {
     pub text: String,
+    /// Saved host or a short description when no single endpoint is known.
+    pub overview: String,
+    /// Kept separate so a long hostname never hides the port.
+    pub port: Option<u16>,
     /// Index in the current profile order, only when exactly one profile matches.
     pub profile_index: Option<usize>,
 }
 
 impl ScopeStatus {
-    fn unmarked(text: &str) -> Self {
+    fn unmarked(text: &str, overview: &str) -> Self {
         Self {
             text: text.into(),
+            overview: overview.into(),
+            port: None,
             profile_index: None,
         }
     }
@@ -291,10 +297,15 @@ impl App {
     pub fn current_status_details(&self, backend: &impl Backend) -> [ScopeStatus; 2] {
         // Read each store independently so one inaccessible setting cannot hide the other.
         let system = backend.read(Scope::System).map_or_else(
-            |_| ScopeStatus::unmarked("读取失败"),
+            |_| ScopeStatus::unmarked("读取失败", "读取失败"),
             |live| {
                 let mut status = if live.flags & MANUAL_PROXY == 0 {
-                    ScopeStatus::unmarked("手动代理已关闭")
+                    let overview = if live.flags & AUTO_PROXY_FLAGS != 0 {
+                        "自动代理"
+                    } else {
+                        "已关闭"
+                    };
+                    ScopeStatus::unmarked("手动代理已关闭", overview)
                 } else {
                     self.matching_status("已开启，未匹配配置", |profile| {
                         profile.endpoint().eq_ignore_ascii_case(&live.server)
@@ -308,11 +319,11 @@ impl App {
             },
         );
         let environment = backend.read(Scope::Environment).map_or_else(
-            |_| ScopeStatus::unmarked("读取失败"),
+            |_| ScopeStatus::unmarked("读取失败", "读取失败"),
             |live| match &live.env {
-                [None, None, None] => ScopeStatus::unmarked("未设置 HTTP(S)_PROXY"),
+                [None, None, None] => ScopeStatus::unmarked("未设置 HTTP(S)_PROXY", "未设置"),
                 [None, None, Some(_)] => {
-                    ScopeStatus::unmarked("未设置 HTTP(S)_PROXY，仅设置 NO_PROXY")
+                    ScopeStatus::unmarked("未设置 HTTP(S)_PROXY，仅设置 NO_PROXY", "仅 NO_PROXY")
                 }
                 [http, https, _] => {
                     let fallback = match (http.is_some(), https.is_some()) {
@@ -348,12 +359,22 @@ impl App {
             .enumerate()
             .filter(|(_, profile)| matches(profile));
         match (candidates.next(), candidates.next()) {
-            (_, Some(_)) => ScopeStatus::unmarked("匹配多个已保存配置"),
-            (Some((index, profile)), None) => ScopeStatus {
-                text: profile.name.clone(),
-                profile_index: Some(index),
-            },
-            (None, None) => ScopeStatus::unmarked(fallback),
+            (_, Some(_)) => ScopeStatus::unmarked("匹配多个已保存配置", "匹配多项"),
+            (Some((index, profile)), None) => {
+                // Legacy state files can contain malformed addresses, including credentials.
+                // Never echo arbitrary registry strings or unvalidated hosts in the header.
+                let (overview, port) = match profile.validated() {
+                    Ok(valid) => (valid.host, Some(valid.port)),
+                    Err(_) => ("地址不可用".into(), None),
+                };
+                ScopeStatus {
+                    text: profile.name.clone(),
+                    overview,
+                    port,
+                    profile_index: Some(index),
+                }
+            }
+            (None, None) => ScopeStatus::unmarked(fallback, "未匹配"),
         }
     }
 

@@ -636,6 +636,56 @@ fn reset_failure_rolls_back_and_can_be_retried() {
 }
 
 #[test]
+fn header_only_shows_addresses_from_unique_validated_matches() {
+    let dir = tempdir().unwrap();
+    let mut app = App::open(dir.path()).unwrap();
+    let mut windows = FakeWindows::default();
+    let overview = |app: &App, windows: &FakeWindows| {
+        app.current_status_details(windows)
+            .map(|scope| match scope.port {
+                Some(port) => format!("{}:{port}", scope.overview),
+                None => scope.overview,
+            })
+    };
+    assert_eq!(overview(&app, &windows), ["已关闭", "未设置"]);
+    windows.current.flags = 9;
+    assert_eq!(overview(&app, &windows), ["自动代理", "未设置"]);
+    app.save_profile(None, profile("A", "::1", "7890")).unwrap();
+    app.apply(0, Scope::Both, &mut windows).unwrap();
+    assert_eq!(overview(&app, &windows), ["[::1]:7890", "[::1]:7890"]);
+    app.save_profile(None, profile("B", "example.test", "8080"))
+        .unwrap();
+    app.apply(1, Scope::Environment, &mut windows).unwrap();
+    assert_eq!(
+        overview(&app, &windows),
+        ["[::1]:7890", "example.test:8080"]
+    );
+    app.duplicate_profile(0).unwrap();
+    windows.current.env[1] = None;
+    assert_eq!(overview(&app, &windows), ["匹配多项", "未匹配"]);
+    windows.unreadable = Some(Scope::Environment);
+    assert_eq!(overview(&app, &windows), ["匹配多项", "读取失败"]);
+}
+
+#[test]
+fn header_never_echoes_credentials_from_an_invalid_legacy_profile() {
+    let dir = tempdir().unwrap();
+    let mut legacy = profile("Old", "localhost", "8080");
+    legacy.host = "user:secret@example.test".into();
+    let mut windows = FakeWindows::default();
+    windows.current.flags = 2;
+    windows.current.server = legacy.endpoint();
+    windows.current.bypass = legacy.windows_bypass.clone();
+    let state = serde_json::json!({ "profiles": [legacy] });
+    std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+    let app = App::open(dir.path()).unwrap();
+    assert_eq!(
+        app.current_status_details(&windows)[0].overview,
+        "地址不可用"
+    );
+}
+
+#[test]
 fn status_indices_follow_live_scopes_through_reordering_and_external_changes() {
     let dir = tempdir().unwrap();
     let mut app = App::open(dir.path()).unwrap();
