@@ -122,6 +122,27 @@ component OverviewValue inherits HorizontalLayout {
     }
 }
 
+component LatencyValue inherits HorizontalLayout {
+    in property <string> site;
+    in property <string> result;
+    spacing: 5px;
+    Text {
+        text: root.site;
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    Text {
+        // Reserve space so the second site stays put as the first finishes.
+        width: 66px;
+        text: root.result == "" ? "测速中…" : root.result;
+        color: root.result == "" ? Theme.muted : root.result.ends-with(" ms") ? Theme.success-ink : Theme.error-ink;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
 component StatusCard inherits Panel {
     in property <string> label;
     in property <string> status;
@@ -298,6 +319,8 @@ export component ProxyWindow inherits Window {
     in property <bool> shared-profile;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
+    in property <string> gstatic-latency;
+    in property <string> cloudflare-latency;
     in property <bool> system-needs-recovery;
     in property <bool> environment-needs-recovery;
     in property <bool> notifying;
@@ -322,6 +345,7 @@ export component ProxyWindow inherits Window {
     callback reset-settings(ApplyScope);
     callback acknowledge-recovery;
     callback retry-notification;
+    callback measure-latency;
 
     // Limit recovery to its own settings store and serialize environment broadcasts.
     private property <bool> can-change-settings: root.ready && !root.notifying;
@@ -744,10 +768,11 @@ export component ProxyWindow inherits Window {
                     padding-top: 12px;
                     padding-bottom: 12px;
                     spacing: 8px;
-                    Rectangle {
+                    VerticalLayout {
                         min-width: 0px;
                         horizontal-stretch: 1;
                         HorizontalLayout {
+                            height: 20px;
                             spacing: 8px;
                             padding-right: 8px;
                             if root.notifying || root.success || root.dirty : Image {
@@ -768,12 +793,35 @@ export component ProxyWindow inherits Window {
                                 color: root.notifying ? Theme.info-ink : root.success ? Theme.success-ink
                                     : root.dirty ? Theme.warning-ink : Theme.muted;
                                 font-size: 13px;
+                                min-width: 0px;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
-                                wrap: word-wrap;
                                 overflow: elide;
+                                if self.preferred-width > self.width : Tooltip {
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        Text { width: 260px; text: summary.text; color: Palette.foreground; wrap: char-wrap; }
+                                    }
+                                }
                             }
                         }
+                        HorizontalLayout {
+                            height: 20px;
+                            alignment: start;
+                            spacing: 10px;
+                            LatencyValue { site: "Gstatic"; result: root.gstatic-latency; }
+                            LatencyValue { site: "Cloudflare"; result: root.cloudflare-latency; }
+                        }
+                    }
+                    Action {
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        text: "重测";
+                        emphasis: Emphasis.soft;
+                        accessible-label: "重新测量系统网络延迟";
+                        enabled: root.gstatic-latency != "" && root.cloudflare-latency != "";
+                        clicked => { root.measure-latency(); }
+                        Tooltip { text: @markdown("使用当前 Windows 系统代理设置重新测速"); }
                     }
                     Action {
                         height: 40px;

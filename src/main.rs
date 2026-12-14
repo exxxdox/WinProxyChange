@@ -19,7 +19,7 @@ mod desktop {
         path::{Path, PathBuf},
         rc::Rc,
         thread::{self, JoinHandle},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use serde::{Deserialize, Serialize};
@@ -95,10 +95,90 @@ mod desktop {
                 None
             }
         };
+        bind_latency(&ui, |url| {
+            Windows::latency_status(url, LATENCY_TIMEOUT.as_millis() as u32)
+        });
         let result = ui.run();
         // Closing the last window must not end the process while a broadcast is in flight.
         let _ = notification.borrow_mut().wait();
         result
+    }
+
+    const LATENCY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn latency_label(result: io::Result<u32>, elapsed: Duration) -> String {
+        match result {
+            _ if elapsed >= LATENCY_TIMEOUT => "超时".into(),
+            Ok(204) => format!("{} ms", elapsed.as_millis()),
+            Ok(status) => format!("HTTP {status}"),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => "超时".into(),
+            Err(_) => "失败".into(),
+        }
+    }
+
+    fn bind_latency(
+        ui: &ProxyWindow,
+        request: impl Fn(&str) -> io::Result<u32> + Clone + Send + 'static,
+    ) {
+        let weak = ui.as_weak();
+        let timer = Rc::new(Timer::default());
+        ui.on_measure_latency(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            // Each run gets its own receiver. Restarting the timer drops the old
+            // receiver so a slow response cannot overwrite a newer proxy's result.
+            let (send, results) = std::sync::mpsc::channel();
+            let start = Instant::now();
+            type SetLabel = fn(&ProxyWindow, slint::SharedString);
+            for (url, set) in [
+                (
+                    "https://www.gstatic.com/generate_204",
+                    ProxyWindow::set_gstatic_latency as SetLabel,
+                ),
+                (
+                    "https://cp.cloudflare.com/generate_204",
+                    ProxyWindow::set_cloudflare_latency,
+                ),
+            ] {
+                set(&ui, Default::default());
+                let request = request.clone();
+                let send = send.clone();
+                if thread::Builder::new()
+                    .spawn(move || {
+                        let started = Instant::now();
+                        let label = latency_label(request(url), started.elapsed());
+                        let _ = send.send((set, label));
+                    })
+                    .is_err()
+                {
+                    set(&ui, "失败".into());
+                }
+            }
+            let weak = ui.as_weak();
+            let running = Rc::downgrade(&timer);
+            timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                for (set, label) in results.try_iter() {
+                    set(&ui, label.into());
+                }
+                // WinINet timeouts apply to individual steps, including retries.
+                // Bound the total wait for the UI independently.
+                if start.elapsed() >= LATENCY_TIMEOUT {
+                    if ui.get_gstatic_latency().is_empty() {
+                        ui.set_gstatic_latency("超时".into());
+                    }
+                    if ui.get_cloudflare_latency().is_empty() {
+                        ui.set_cloudflare_latency("超时".into());
+                    }
+                }
+                if !ui.get_gstatic_latency().is_empty()
+                    && !ui.get_cloudflare_latency().is_empty()
+                    && let Some(timer) = running.upgrade()
+                {
+                    timer.stop();
+                }
+            });
+        });
+        ui.invoke_measure_latency();
     }
 
     fn config_dir(home: &Path) -> PathBuf {
@@ -364,6 +444,9 @@ mod desktop {
             };
             let result = app.apply(ui.get_selected() as usize, scope, &mut Windows);
             refresh(&ui, &app);
+            if scope.includes_system() {
+                ui.invoke_measure_latency();
+            }
             report(&ui, result, message);
             if scope.includes_environment() {
                 notify_environment(&ui, &apply_notification, &apply_timer);
@@ -383,6 +466,9 @@ mod desktop {
             };
             let result = app.reset_scope(scope, &mut Windows);
             refresh(&ui, &app);
+            if scope.includes_system() {
+                ui.invoke_measure_latency();
+            }
             report(&ui, result, message);
             if scope.includes_environment() {
                 notify_environment(&ui, &notification, &notification_timer);
@@ -526,6 +612,70 @@ mod desktop {
             }
 
             slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        }
+
+        #[test]
+        fn only_a_204_response_counts_as_network_latency() {
+            let elapsed = Duration::from_millis(123);
+            assert_eq!(latency_label(Ok(204), elapsed), "123 ms");
+            for status in [200, 302, 503] {
+                assert_eq!(latency_label(Ok(status), elapsed), format!("HTTP {status}"));
+            }
+            assert_eq!(latency_label(Ok(204), Duration::from_secs(5)), "超时");
+            assert_eq!(
+                latency_label(Err(io::ErrorKind::TimedOut.into()), elapsed),
+                "超时"
+            );
+            assert_eq!(
+                latency_label(Err(io::ErrorKind::Other.into()), elapsed),
+                "失败"
+            );
+        }
+
+        #[test]
+        fn rechecking_latency_discards_the_previous_networks_pending_response() {
+            setup_platform();
+            let ui = ProxyWindow::new().unwrap();
+            let (send, receive) = mpsc::sync_channel(0);
+            let first = std::sync::Arc::new(std::sync::Mutex::new(Some(receive)));
+            let (started, running) = mpsc::channel();
+            bind_latency(&ui, move |url| match url {
+                "https://www.gstatic.com/generate_204" => {
+                    // Hold only the original request. The replacement must finish independently.
+                    let pending = first.lock().unwrap().take();
+                    if let Some(wait) = pending {
+                        started.send(()).unwrap();
+                        wait.recv().unwrap();
+                        Ok(503)
+                    } else {
+                        Ok(204)
+                    }
+                }
+                "https://cp.cloudflare.com/generate_204" => Ok(302),
+                _ => panic!("unexpected URL"),
+            });
+            let wait_until = |condition: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !condition() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(10));
+                    slint::platform::update_timers_and_animations();
+                }
+            };
+            running.recv_timeout(Duration::from_secs(2)).unwrap();
+            wait_until(&|| ui.get_cloudflare_latency() == "HTTP 302");
+            assert!(ui.get_gstatic_latency().is_empty());
+            ui.invoke_measure_latency();
+            assert!(ui.get_cloudflare_latency().is_empty());
+            wait_until(&|| {
+                !ui.get_gstatic_latency().is_empty() && !ui.get_cloudflare_latency().is_empty()
+            });
+            send.send(()).unwrap();
+            // Give the old result a polling cycle to surface if its timer survived.
+            let released = Instant::now();
+            wait_until(&|| released.elapsed() >= Duration::from_millis(100));
+            assert!(ui.get_gstatic_latency().ends_with(" ms"));
+            assert_eq!(ui.get_cloudflare_latency(), "HTTP 302");
         }
 
         #[test]

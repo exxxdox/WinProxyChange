@@ -1,5 +1,7 @@
 use std::{io, mem::size_of, ptr, slice};
 
+mod latency;
+
 use win_proxy_change::{Backend, EnvValue, Scope, Settings};
 use windows_sys::Win32::{
     Foundation::{ERROR_SUCCESS, GlobalFree, SetLastError},

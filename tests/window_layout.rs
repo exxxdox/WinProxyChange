@@ -585,6 +585,41 @@ fn feedback_expires_only_after_the_latest_success_and_finished_broadcast() {
 }
 
 #[test]
+fn latency_results_and_retest_remain_available_while_editing() {
+    let (ui, adapter) = test_window();
+    ui.set_ready(true);
+    ui.set_profile_name("Draft".into());
+    ui.set_dirty(true);
+    let calls = Rc::new(Cell::new(0));
+    let measured = calls.clone();
+    ui.on_measure_latency(move || measured.set(measured.get() + 1));
+    let snapshot = || ui.window().take_snapshot().unwrap();
+
+    for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        adapter.set_size(LogicalSize::new(760.0, 560.0));
+        calls.set(0);
+        ui.set_gstatic_latency("".into());
+        ui.set_cloudflare_latency("".into());
+        let pending = snapshot();
+        ui.set_gstatic_latency("4321 ms".into());
+        let first = snapshot();
+        click(&ui, 320.0, 516.0);
+        assert_eq!(calls.get(), 0, "second request still pending");
+        ui.set_cloudflare_latency("HTTP 302".into());
+        let both = snapshot();
+        let footer = (484.0 * scale_factor) as usize * both.width() as usize * 4;
+        assert!(pending.as_bytes()[footer..] != first.as_bytes()[footer..]);
+        assert!(first.as_bytes()[footer..] != both.as_bytes()[footer..]);
+        click(&ui, 320.0, 516.0);
+        assert_eq!(calls.get(), 1, "at scale {scale_factor}");
+        assert!(ui.get_dirty());
+        assert_eq!(ui.get_profile_name(), "Draft");
+    }
+}
+
+#[test]
 fn applying_both_keeps_the_form_in_place_during_notification() {
     let (ui, adapter) = test_window();
     ui.set_ready(true);
