@@ -1,15 +1,17 @@
 use std::{ffi::c_void, io, mem::size_of, ptr};
 
+use win_proxy_change::{Backend, Scope, Settings, latency::Route};
 use windows_sys::Win32::Networking::WinInet::{
     ERROR_INTERNET_TIMEOUT, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE, HttpQueryInfoW,
     INTERNET_FLAG_NO_AUTH, INTERNET_FLAG_NO_AUTO_REDIRECT, INTERNET_FLAG_NO_CACHE_WRITE,
     INTERNET_FLAG_NO_COOKIES, INTERNET_FLAG_NO_UI, INTERNET_FLAG_PRAGMA_NOCACHE,
-    INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
-    INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT, InternetCloseHandle,
-    InternetOpenUrlW, InternetOpenW, InternetSetOptionW,
+    INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_DIRECT, INTERNET_OPEN_TYPE_PRECONFIG,
+    INTERNET_OPEN_TYPE_PROXY, INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT,
+    INTERNET_OPTION_SEND_TIMEOUT, InternetCloseHandle, InternetOpenUrlW, InternetOpenW,
+    InternetSetOptionW,
 };
 
-use super::{Windows, wide};
+use super::{Windows, open_environment_for_read, read_env_value, wide};
 
 // Both handles belong to the worker and must be closed even on a query or setup error.
 struct InternetHandle(*mut c_void);
@@ -34,16 +36,37 @@ impl Drop for InternetHandle {
 }
 
 impl Windows {
-    pub fn latency_status(url: &str, timeout_ms: u32) -> io::Result<u32> {
-        // A fresh preconfigured session follows the user's current Windows proxy,
-        // including bypass rules, even if this process inherited stale environment variables.
+    pub fn latency_settings() -> [Option<Settings>; 2] {
+        // Ignore unrelated HTTP_PROXY errors, and never substitute direct access
+        // when the user's HTTPS settings cannot be read.
+        let environment = || -> io::Result<Settings> {
+            let mut settings = Settings::default();
+            if let Some(key) = open_environment_for_read()? {
+                settings.env[1] = read_env_value(&key, "HTTPS_PROXY")?;
+                if settings.env[1].is_some() {
+                    settings.env[2] = read_env_value(&key, "NO_PROXY")?;
+                }
+            }
+            Ok(settings)
+        };
+        [Windows.read(Scope::System).ok(), environment().ok()]
+    }
+
+    pub fn latency_status(url: &str, route: &Route, timeout_ms: u32) -> io::Result<u32> {
+        // Use a separate session per request, without changing the process-wide
+        // proxy. The environment route has already applied NO_PROXY for this site.
+        let (access, proxy) = match route {
+            Route::Windows => (INTERNET_OPEN_TYPE_PRECONFIG, None),
+            Route::Direct => (INTERNET_OPEN_TYPE_DIRECT, None),
+            Route::Http(endpoint) => (INTERNET_OPEN_TYPE_PROXY, Some(wide(endpoint))),
+        };
         let url = wide(url);
         let agent = wide("WinProxyChange");
         let session = InternetHandle::new(unsafe {
             InternetOpenW(
                 agent.as_ptr(),
-                INTERNET_OPEN_TYPE_PRECONFIG,
-                ptr::null(),
+                access,
+                proxy.as_ref().map_or(ptr::null(), |value| value.as_ptr()),
                 ptr::null(),
                 0,
             )

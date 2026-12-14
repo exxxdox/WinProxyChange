@@ -143,7 +143,13 @@ component LatencyValue inherits HorizontalLayout {
     }
 }
 
+export struct Latency {
+    gstatic: string,
+    cloudflare: string,
+}
+
 component StatusCard inherits Panel {
+    in property <Latency> latency;
     in property <string> label;
     in property <string> status;
     in property <image> icon;
@@ -157,53 +163,66 @@ component StatusCard inherits Panel {
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 12px;
-        spacing: 12px;
-        Rectangle {
-            width: 40px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
             height: 40px;
-            y: (parent.height - self.height) / 2;
-            background: root.tint;
-            border-radius: 11px;
-            Image {
-                width: 22px;
-                height: 22px;
-                source: root.icon;
-                colorize: root.accent;
-                accessible-role: none;
+            padding-left: 16px;
+            padding-right: 12px;
+            spacing: 12px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                background: root.tint;
+                border-radius: 11px;
+                Image {
+                    width: 22px;
+                    height: 22px;
+                    source: root.icon;
+                    colorize: root.accent;
+                    accessible-role: none;
+                }
             }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 3px;
-            FieldLabel { text: root.label; font-size: 12px; }
-            Text {
-                text: root.status;
-                color: Theme.ink;
-                font-size: 14px;
-                font-weight: 600;
-                wrap: word-wrap;
-                overflow: elide;
-                // Give the renderer an explicit two-line limit, even for 80-character names.
-                height: min(40px, self.preferred-height);
-                vertical-alignment: center;
-                if self.preferred-height > self.height : Tooltip {
-                    VerticalLayout {
-                        padding: 10px;
-                        Text { width: 260px; text: root.status; color: Palette.foreground; wrap: char-wrap; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                FieldLabel { text: root.label; font-size: 12px; }
+                Text {
+                    text: root.status;
+                    color: Theme.ink;
+                    font-size: 14px;
+                    font-weight: 600;
+                    min-width: 0px;
+                    overflow: elide;
+                    height: 20px;
+                    vertical-alignment: center;
+                    if self.preferred-width > self.width : Tooltip {
+                        VerticalLayout {
+                            padding: 10px;
+                            Text { width: 260px; text: root.status; color: Palette.foreground; wrap: char-wrap; }
+                        }
                     }
                 }
             }
+            Action {
+                y: (parent.height - self.height) / 2;
+                text: root.reset-label;
+                enabled: root.reset-enabled;
+                height: 32px;
+                clicked => { root.reset(); }
+            }
         }
-        Action {
-            y: (parent.height - self.height) / 2;
-            text: root.reset-label;
-            enabled: root.reset-enabled;
-            height: 32px;
-            clicked => { root.reset(); }
+        // Use the full card width to keep both sites legible in the compact layout.
+        HorizontalLayout {
+            height: 18px;
+            padding-left: 16px;
+            alignment: start;
+            spacing: 24px;
+            LatencyValue { site: "Gstatic"; result: root.latency.gstatic; }
+            LatencyValue { site: "Cloudflare"; result: root.latency.cloudflare; }
         }
     }
 }
@@ -319,8 +338,10 @@ export component ProxyWindow inherits Window {
     in property <bool> shared-profile;
     in property <string> system-status: "待读取";
     in property <string> environment-status: "待读取";
-    in property <string> gstatic-latency;
-    in property <string> cloudflare-latency;
+    in property <Latency> system-latency;
+    in property <Latency> environment-latency;
+    out property <bool> measuring: root.system-latency.gstatic == "" || root.system-latency.cloudflare == ""
+        || root.environment-latency.gstatic == "" || root.environment-latency.cloudflare == "";
     in property <bool> system-needs-recovery;
     in property <bool> environment-needs-recovery;
     in property <bool> notifying;
@@ -520,6 +541,7 @@ export component ProxyWindow inherits Window {
                 StatusCard {
                     label: "当前系统代理";
                     status: root.system-status;
+                    latency: root.system-latency;
                     icon: @image-url("icons/monitor.svg");
                     accent: Theme.accent;
                     tint: Theme.soft;
@@ -530,6 +552,7 @@ export component ProxyWindow inherits Window {
                 StatusCard {
                     label: "当前环境变量";
                     status: root.environment-status;
+                    latency: root.environment-latency;
                     icon: @image-url("icons/terminal.svg");
                     accent: Theme.secondary;
                     tint: Theme.secondary-soft;
@@ -772,7 +795,6 @@ export component ProxyWindow inherits Window {
                         min-width: 0px;
                         horizontal-stretch: 1;
                         HorizontalLayout {
-                            height: 20px;
                             spacing: 8px;
                             padding-right: 8px;
                             if root.notifying || root.success || root.dirty : Image {
@@ -796,32 +818,20 @@ export component ProxyWindow inherits Window {
                                 min-width: 0px;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
+                                wrap: word-wrap;
                                 overflow: elide;
-                                if self.preferred-width > self.width : Tooltip {
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        Text { width: 260px; text: summary.text; color: Palette.foreground; wrap: char-wrap; }
-                                    }
-                                }
                             }
-                        }
-                        HorizontalLayout {
-                            height: 20px;
-                            alignment: start;
-                            spacing: 10px;
-                            LatencyValue { site: "Gstatic"; result: root.gstatic-latency; }
-                            LatencyValue { site: "Cloudflare"; result: root.cloudflare-latency; }
                         }
                     }
                     Action {
                         height: 32px;
                         y: (parent.height - self.height) / 2;
-                        text: "重测";
+                        text: "重新测速";
                         emphasis: Emphasis.soft;
-                        accessible-label: "重新测量系统网络延迟";
-                        enabled: root.gstatic-latency != "" && root.cloudflare-latency != "";
+                        accessible-label: "重新测量系统代理和环境变量的网络延迟";
+                        enabled: !root.measuring;
                         clicked => { root.measure-latency(); }
-                        Tooltip { text: @markdown("使用当前 Windows 系统代理设置重新测速"); }
+                        Tooltip { text: @markdown("重新测量系统代理和环境变量的网络延迟"); }
                     }
                     Action {
                         height: 40px;

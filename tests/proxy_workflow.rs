@@ -1,7 +1,77 @@
 use std::io;
 
 use tempfile::tempdir;
+use win_proxy_change::latency::Route;
 use win_proxy_change::{App, Backend, EnvValue, Profile, Scope, Settings};
+
+#[test]
+fn https_latency_routes_compare_the_effective_proxy_for_each_site() {
+    let mut live = Settings {
+        flags: 3,
+        server: "Proxy.Example:8080".into(),
+        bypass: "<local>;localhost;127.*;10.*;192.168.*;*.example.org;*example.com".into(),
+        env: [
+            Some(EnvValue::string("http://unrelated.test:80")),
+            Some(EnvValue::string("http://proxy.example:8080/")),
+            Some(EnvValue::string("localhost,.cloudflare.com:443,static.com")),
+        ],
+    };
+    let proxy = Route::Http("proxy.example:8080".into());
+    let google = "www.gstatic.com";
+    let cloudflare = "cp.cloudflare.com";
+    assert_eq!(live.system_route(google), proxy);
+    assert_eq!(live.environment_route(google), Some(proxy.clone()));
+    assert_eq!(live.environment_route(cloudflare), Some(Route::Direct));
+    assert_eq!(live.system_route(cloudflare), proxy);
+    live.bypass = "www.*.com".into();
+    assert_eq!(live.system_route(google), Route::Direct);
+    assert_eq!(live.system_route(cloudflare), proxy);
+    live.bypass = "*.cloudflare.com;localhost".into();
+    assert_eq!(live.system_route(cloudflare), Route::Direct);
+    assert_eq!(live.system_route(google), proxy);
+    live.env[2] = Some(EnvValue::string("gstatic.com:80"));
+    assert_eq!(live.environment_route(google), Some(proxy));
+    live.env[2] = Some(EnvValue::string("*"));
+    assert_eq!(live.environment_route(google), Some(Route::Direct));
+    // An automatic proxy can override the manual endpoint or its bypass rules.
+    for flags in [5, 9, 7, 11] {
+        live.flags = flags;
+        assert_eq!(live.system_route(google), Route::Windows);
+    }
+    live.flags = 1;
+    live.env[1] = None;
+    live.env[2] = None;
+    assert_eq!(live.system_route(google), Route::Direct);
+    assert_eq!(live.environment_route(google), Some(Route::Direct));
+}
+
+#[test]
+fn unsupported_environment_proxy_never_falls_back_to_the_system_route() {
+    let mut live = Settings::default();
+    for unsupported in [
+        "socks5://localhost:1080",
+        "http://user:password@host:8080",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://localhost/path",
+        "host:8080;another:8000",
+    ] {
+        live.env[1] = Some(EnvValue::string(unsupported));
+        assert_eq!(live.environment_route("www.gstatic.com"), None);
+    }
+    let mut expanded = EnvValue::string("%PROXY%");
+    expanded.expandable = true;
+    live.env[1] = Some(expanded.clone());
+    assert_eq!(live.environment_route("www.gstatic.com"), None);
+    live.env[1] = Some(EnvValue::string("[::1]:8888"));
+    live.env[2] = Some(expanded);
+    assert_eq!(live.environment_route("www.gstatic.com"), None);
+    live.env[2] = None;
+    assert_eq!(
+        live.environment_route("www.gstatic.com"),
+        Some(Route::Http("[::1]:8888".into()))
+    );
+}
 
 #[derive(Default)]
 struct FakeWindows {

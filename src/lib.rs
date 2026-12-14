@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub mod latency;
+
 const DIRECT: u32 = 1;
 const MANUAL_PROXY: u32 = 2;
 const AUTO_PROXY_FLAGS: u32 = 4 | 8; // PAC and WPAD

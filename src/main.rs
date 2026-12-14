@@ -30,7 +30,7 @@ mod desktop {
             winit::{event::WindowEvent, window::Theme},
         },
     };
-    use win_proxy_change::{App, Profile, Scope};
+    use win_proxy_change::{App, Profile, Scope, Settings, latency::Route};
 
     use crate::{window_position, windows::Windows};
 
@@ -95,8 +95,8 @@ mod desktop {
                 None
             }
         };
-        bind_latency(&ui, |url| {
-            Windows::latency_status(url, LATENCY_TIMEOUT.as_millis() as u32)
+        bind_latency(&ui, Windows::latency_settings, |url, route| {
+            Windows::latency_status(url, route, LATENCY_TIMEOUT.as_millis() as u32)
         });
         let result = ui.run();
         // Closing the last window must not end the process while a broadcast is in flight.
@@ -116,9 +116,41 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Site {
+        Gstatic,
+        Cloudflare,
+    }
+
+    impl Site {
+        fn host(self) -> &'static str {
+            match self {
+                Self::Gstatic => "www.gstatic.com",
+                Self::Cloudflare => "cp.cloudflare.com",
+            }
+        }
+
+        fn report(self, ui: &ProxyWindow, scope: Scope, label: &str) {
+            let update = |mut latency: Latency| {
+                match self {
+                    Self::Gstatic => latency.gstatic = label.into(),
+                    Self::Cloudflare => latency.cloudflare = label.into(),
+                }
+                latency
+            };
+            if scope.includes_system() {
+                ui.set_system_latency(update(ui.get_system_latency()));
+            }
+            if scope.includes_environment() {
+                ui.set_environment_latency(update(ui.get_environment_latency()));
+            }
+        }
+    }
+
     fn bind_latency(
         ui: &ProxyWindow,
-        request: impl Fn(&str) -> io::Result<u32> + Clone + Send + 'static,
+        read: impl Fn() -> [Option<Settings>; 2] + 'static,
+        request: impl Fn(&str, &Route) -> io::Result<u32> + Clone + Send + 'static,
     ) {
         let weak = ui.as_weak();
         let timer = Rc::new(Timer::default());
@@ -128,50 +160,66 @@ mod desktop {
             // receiver so a slow response cannot overwrite a newer proxy's result.
             let (send, results) = std::sync::mpsc::channel();
             let start = Instant::now();
-            type SetLabel = fn(&ProxyWindow, slint::SharedString);
-            for (url, set) in [
-                (
-                    "https://www.gstatic.com/generate_204",
-                    ProxyWindow::set_gstatic_latency as SetLabel,
-                ),
-                (
-                    "https://cp.cloudflare.com/generate_204",
-                    ProxyWindow::set_cloudflare_latency,
-                ),
-            ] {
-                set(&ui, Default::default());
+            ui.set_system_latency(Latency::default());
+            ui.set_environment_latency(Latency::default());
+            let probe = |site: Site, scope, route| {
                 let request = request.clone();
                 let send = send.clone();
                 if thread::Builder::new()
                     .spawn(move || {
+                        let url = format!("https://{}/generate_204", site.host());
                         let started = Instant::now();
-                        let label = latency_label(request(url), started.elapsed());
-                        let _ = send.send((set, label));
+                        let label = latency_label(request(&url, &route), started.elapsed());
+                        let _ = send.send((site, scope, label));
                     })
                     .is_err()
                 {
-                    set(&ui, "失败".into());
+                    site.report(&ui, scope, "失败");
+                }
+            };
+            let [system, environment] = read();
+            for site in [Site::Gstatic, Site::Cloudflare] {
+                // Two matching profiles can still bypass different sites. Always
+                // let WinINet resolve the actual system request, including PAC.
+                let system_route = system
+                    .as_ref()
+                    .map_or(Route::Windows, |s| s.system_route(site.host()));
+                let env_route = environment
+                    .as_ref()
+                    .and_then(|s| s.environment_route(site.host()));
+                if env_route.as_ref() == Some(&system_route) {
+                    probe(site, Scope::Both, Route::Windows);
+                } else {
+                    probe(site, Scope::System, Route::Windows);
+                    if let Some(route) = env_route {
+                        probe(site, Scope::Environment, route);
+                    } else {
+                        site.report(&ui, Scope::Environment, "不可用");
+                    }
                 }
             }
             let weak = ui.as_weak();
             let running = Rc::downgrade(&timer);
             timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
                 let Some(ui) = weak.upgrade() else { return };
-                for (set, label) in results.try_iter() {
-                    set(&ui, label.into());
+                for (site, scope, label) in results.try_iter() {
+                    site.report(&ui, scope, &label);
                 }
                 // WinINet timeouts apply to individual steps, including retries.
                 // Bound the total wait for the UI independently.
                 if start.elapsed() >= LATENCY_TIMEOUT {
-                    if ui.get_gstatic_latency().is_empty() {
-                        ui.set_gstatic_latency("超时".into());
-                    }
-                    if ui.get_cloudflare_latency().is_empty() {
-                        ui.set_cloudflare_latency("超时".into());
-                    }
+                    let expire = |mut latency: Latency| {
+                        for result in [&mut latency.gstatic, &mut latency.cloudflare] {
+                            if result.is_empty() {
+                                *result = "超时".into();
+                            }
+                        }
+                        latency
+                    };
+                    ui.set_system_latency(expire(ui.get_system_latency()));
+                    ui.set_environment_latency(expire(ui.get_environment_latency()));
                 }
-                if !ui.get_gstatic_latency().is_empty()
-                    && !ui.get_cloudflare_latency().is_empty()
+                if !ui.get_measuring()
                     && let Some(timer) = running.upgrade()
                 {
                     timer.stop();
@@ -444,9 +492,7 @@ mod desktop {
             };
             let result = app.apply(ui.get_selected() as usize, scope, &mut Windows);
             refresh(&ui, &app);
-            if scope.includes_system() {
-                ui.invoke_measure_latency();
-            }
+            ui.invoke_measure_latency();
             report(&ui, result, message);
             if scope.includes_environment() {
                 notify_environment(&ui, &apply_notification, &apply_timer);
@@ -466,9 +512,7 @@ mod desktop {
             };
             let result = app.reset_scope(scope, &mut Windows);
             refresh(&ui, &app);
-            if scope.includes_system() {
-                ui.invoke_measure_latency();
-            }
+            ui.invoke_measure_latency();
             report(&ui, result, message);
             if scope.includes_environment() {
                 notify_environment(&ui, &notification, &notification_timer);
@@ -639,21 +683,25 @@ mod desktop {
             let (send, receive) = mpsc::sync_channel(0);
             let first = std::sync::Arc::new(std::sync::Mutex::new(Some(receive)));
             let (started, running) = mpsc::channel();
-            bind_latency(&ui, move |url| match url {
-                "https://www.gstatic.com/generate_204" => {
-                    // Hold only the original request. The replacement must finish independently.
-                    let pending = first.lock().unwrap().take();
-                    if let Some(wait) = pending {
-                        started.send(()).unwrap();
-                        wait.recv().unwrap();
-                        Ok(503)
-                    } else {
-                        Ok(204)
+            bind_latency(
+                &ui,
+                || [Some(Settings::default()), Some(Settings::default())],
+                move |url, _| match url {
+                    "https://www.gstatic.com/generate_204" => {
+                        // Hold only the original request. The replacement must finish independently.
+                        let pending = first.lock().unwrap().take();
+                        if let Some(wait) = pending {
+                            started.send(()).unwrap();
+                            wait.recv().unwrap();
+                            Ok(503)
+                        } else {
+                            Ok(204)
+                        }
                     }
-                }
-                "https://cp.cloudflare.com/generate_204" => Ok(302),
-                _ => panic!("unexpected URL"),
-            });
+                    "https://cp.cloudflare.com/generate_204" => Ok(302),
+                    _ => panic!("unexpected URL"),
+                },
+            );
             let wait_until = |condition: &dyn Fn() -> bool| {
                 let deadline = Instant::now() + Duration::from_secs(3);
                 while !condition() {
@@ -663,19 +711,85 @@ mod desktop {
                 }
             };
             running.recv_timeout(Duration::from_secs(2)).unwrap();
-            wait_until(&|| ui.get_cloudflare_latency() == "HTTP 302");
-            assert!(ui.get_gstatic_latency().is_empty());
+            wait_until(&|| ui.get_system_latency().cloudflare == "HTTP 302");
+            assert!(ui.get_system_latency().gstatic.is_empty());
             ui.invoke_measure_latency();
-            assert!(ui.get_cloudflare_latency().is_empty());
-            wait_until(&|| {
-                !ui.get_gstatic_latency().is_empty() && !ui.get_cloudflare_latency().is_empty()
-            });
+            assert!(ui.get_environment_latency().cloudflare.is_empty());
+            wait_until(&|| !ui.get_measuring());
             send.send(()).unwrap();
             // Give the old result a polling cycle to surface if its timer survived.
             let released = Instant::now();
             wait_until(&|| released.elapsed() >= Duration::from_millis(100));
-            assert!(ui.get_gstatic_latency().ends_with(" ms"));
-            assert_eq!(ui.get_cloudflare_latency(), "HTTP 302");
+            assert!(ui.get_system_latency().gstatic.ends_with(" ms"));
+            assert_eq!(ui.get_system_latency().cloudflare, "HTTP 302");
+            assert_eq!(ui.get_system_latency(), ui.get_environment_latency());
+        }
+
+        #[test]
+        fn latency_reuses_only_equal_routes_and_rereads_settings_on_retest() {
+            setup_platform();
+            let ui = ProxyWindow::new().unwrap();
+            let settings = Rc::new(RefCell::new(Settings {
+                flags: 3,
+                server: "localhost:8080".into(),
+                ..Default::default()
+            }));
+            let current = settings.clone();
+            let (sent, requests) = mpsc::channel();
+            bind_latency(
+                &ui,
+                move || {
+                    let live = current.borrow().clone();
+                    [Some(live.clone()), Some(live)]
+                },
+                move |url, route| {
+                    sent.send((url.to_owned(), route.clone())).unwrap();
+                    Ok(match route {
+                        Route::Windows => 301,
+                        Route::Direct => 302,
+                        Route::Http(_) => 303,
+                    })
+                },
+            );
+            let finish = || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while ui.get_measuring() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(10));
+                    slint::platform::update_timers_and_animations();
+                }
+                requests.try_iter().collect::<Vec<_>>()
+            };
+            assert_eq!(finish().len(), 4);
+            assert_eq!(ui.get_system_latency().gstatic, "HTTP 301");
+            assert_eq!(ui.get_environment_latency().gstatic, "HTTP 302");
+            settings.borrow_mut().env[1] =
+                Some(win_proxy_change::EnvValue::string("http://localhost:8080"));
+            ui.invoke_measure_latency();
+            assert_eq!(finish().len(), 2);
+            assert_eq!(ui.get_system_latency(), ui.get_environment_latency());
+            settings.borrow_mut().env[2] =
+                Some(win_proxy_change::EnvValue::string("cloudflare.com"));
+            ui.invoke_measure_latency();
+            let split = finish();
+            assert_eq!(split.len(), 3);
+            assert!(split.contains(&(
+                "https://cp.cloudflare.com/generate_204".into(),
+                Route::Direct
+            )));
+            assert_eq!(ui.get_environment_latency().gstatic, "HTTP 301");
+            assert_eq!(ui.get_environment_latency().cloudflare, "HTTP 302");
+            settings.borrow_mut().env[1] =
+                Some(win_proxy_change::EnvValue::string("http://localhost:9999"));
+            settings.borrow_mut().env[2] = None;
+            ui.invoke_measure_latency();
+            assert_eq!(finish().len(), 4);
+            assert_eq!(ui.get_environment_latency().cloudflare, "HTTP 303");
+            settings.borrow_mut().env[1] = Some(win_proxy_change::EnvValue::string("invalid:port"));
+            ui.invoke_measure_latency();
+            assert_eq!(finish().len(), 2);
+            assert_eq!(ui.get_system_latency().gstatic, "HTTP 301");
+            assert_eq!(ui.get_environment_latency().gstatic, "不可用");
         }
 
         #[test]

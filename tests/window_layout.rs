@@ -600,18 +600,37 @@ fn latency_results_and_retest_remain_available_while_editing() {
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         adapter.set_size(LogicalSize::new(760.0, 560.0));
         calls.set(0);
-        ui.set_gstatic_latency("".into());
-        ui.set_cloudflare_latency("".into());
+        ui.set_system_latency(Latency::default());
+        ui.set_environment_latency(Latency::default());
         let pending = snapshot();
-        ui.set_gstatic_latency("4321 ms".into());
+        ui.set_system_latency(Latency {
+            gstatic: "4321 ms".into(),
+            cloudflare: "HTTP 302".into(),
+        });
         let first = snapshot();
         click(&ui, 320.0, 516.0);
-        assert_eq!(calls.get(), 0, "second request still pending");
-        ui.set_cloudflare_latency("HTTP 302".into());
+        assert_eq!(calls.get(), 0, "environment still pending");
+        ui.set_environment_latency(Latency {
+            gstatic: "失败".into(),
+            cloudflare: "123 ms".into(),
+        });
         let both = snapshot();
-        let footer = (484.0 * scale_factor) as usize * both.width() as usize * 4;
-        assert!(pending.as_bytes()[footer..] != first.as_bytes()[footer..]);
-        assert!(first.as_bytes()[footer..] != both.as_bytes()[footer..]);
+        let card = |bytes: &[u8], left: f32| {
+            let stride = both.width() as usize * 4;
+            let start = (left * scale_factor) as usize * 4;
+            let end = ((left + 350.0) * scale_factor) as usize * 4;
+            ((60.0 * scale_factor) as usize..(132.0 * scale_factor) as usize)
+                .flat_map(|y| &bytes[y * stride + start..y * stride + end])
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        for (left, system) in [(20.0, true), (386.0, false)] {
+            let initial = card(pending.as_bytes(), left);
+            let middle = card(first.as_bytes(), left);
+            let final_pixels = card(both.as_bytes(), left);
+            assert_eq!(initial != middle, system);
+            assert_eq!(middle != final_pixels, !system);
+        }
         click(&ui, 320.0, 516.0);
         assert_eq!(calls.get(), 1, "at scale {scale_factor}");
         assert!(ui.get_dirty());
