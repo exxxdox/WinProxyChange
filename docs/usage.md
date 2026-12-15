@@ -27,14 +27,16 @@ mise run build
 
 下方的状态卡每两秒更新一次。只匹配一项时显示配置名称，匹配多项时显示地址、端口和数量，例如「127.0.0.1:7890（匹配 3 项）」。如果没有匹配项，状态卡会说明当前状态。
 
-两张状态卡分别显示访问 Gstatic 和 Cloudflare 的 HTTPS 请求耗时。启动程序时，或在程序中切换、停用系统代理或环境变量代理时，会并行测试 `https://www.gstatic.com/generate_204` 和 `https://cp.cloudflare.com/generate_204`。更换网络或在其他应用中修改代理后，点击底部「重新测速」可刷新两张卡片。
+两张状态卡分别显示访问 Gstatic 和 Cloudflare 的 HTTPS 请求耗时（毫秒）。启动程序时，或在程序中切换、停用系统代理或环境变量代理时，会并行测试 `https://www.gstatic.com/generate_204` 和 `https://speed.cloudflare.com/__down?bytes=0`。Cloudflare 测试请求零字节数据，只测延迟。更换网络或在其他应用中修改代理后，点击底部「重新测速」可刷新两张卡片。
 
 - 「当前系统代理」使用 Windows 系统代理设置，包括 Windows 绕过列表和自动代理。
 - 「当前环境变量」读取当前用户的 `HTTPS_PROXY` 和 `NO_PROXY`。未设置 `HTTPS_PROXY` 或目标命中 `NO_PROXY` 时直连。仅设置 `HTTP_PROXY` 不影响这两个 HTTPS 请求。支持 HTTP 代理，无法读取或解析的配置显示「不可用」。
 
 每个站点单独判断是否复用结果。两边都直连或使用同一 HTTP 代理时只请求一次。例如两边代理地址相同，只有 `NO_PROXY` 绕过 Cloudflare，则 Gstatic 共用结果，Cloudflare 分别测速。启用 PAC、自动检测或无法确定系统路径时，两边分别测速。
 
-收到 HTTP 204 时显示耗时（毫秒）。如果 Cloudflare 要求人机验证，卡片会显示「需验证」。这表示本次无法测出延迟，不能据此判断代理故障。其他响应仍显示 HTTP 状态码，包括未带验证标记的 HTTP 403。
+Gstatic 返回 HTTP 204 时显示耗时。Cloudflare 返回 HTTP 200 且内容类型为 `application/octet-stream` 时显示耗时，避免把登录页面误判为测速成功。
+
+如果 Cloudflare 要求人机验证，卡片会优先显示「需验证」。这表示本次无法测出延迟，不能据此判断代理故障。其他响应显示 HTTP 状态码，包括未带验证标记的 HTTP 403。
 
 测速不跟随重定向。5 秒内未完成显示「超时」，连接等错误显示「失败」。测速时仍可编辑和切换配置。
 

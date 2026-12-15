@@ -18,7 +18,7 @@ fn https_latency_routes_compare_the_effective_proxy_for_each_site() {
     };
     let proxy = Route::Http("proxy.example:8080".into());
     let google = "www.gstatic.com";
-    let cloudflare = "cp.cloudflare.com";
+    let cloudflare = "speed.cloudflare.com";
     assert_eq!(live.system_route(google), proxy);
     assert_eq!(live.environment_route(google), Some(proxy.clone()));
     assert_eq!(live.environment_route(cloudflare), Some(Route::Direct));

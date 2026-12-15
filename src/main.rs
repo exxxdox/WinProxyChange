@@ -109,14 +109,18 @@ mod desktop {
 
     const LATENCY_TIMEOUT: Duration = Duration::from_secs(5);
 
-    fn latency_label(result: io::Result<LatencyResponse>, elapsed: Duration) -> String {
-        match result {
+    fn latency_label(site: Site, result: io::Result<LatencyResponse>, elapsed: Duration) -> String {
+        match (site, result) {
             _ if elapsed >= LATENCY_TIMEOUT => "超时".into(),
-            Ok(LatencyResponse::Challenge) => "需验证".into(),
-            Ok(LatencyResponse::Status(204)) => format!("{} ms", elapsed.as_millis()),
-            Ok(LatencyResponse::Status(status)) => format!("HTTP {status}"),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => "超时".into(),
-            Err(_) => "失败".into(),
+            (_, Ok(LatencyResponse::Challenge)) => "需验证".into(),
+            (Site::Gstatic, Ok(LatencyResponse::Status(204)))
+            | (Site::Cloudflare, Ok(LatencyResponse::OctetStreamOk)) => {
+                format!("{} ms", elapsed.as_millis())
+            }
+            (Site::Gstatic, Ok(LatencyResponse::OctetStreamOk)) => "HTTP 200".into(),
+            (_, Ok(LatencyResponse::Status(status))) => format!("HTTP {status}"),
+            (_, Err(error)) if error.kind() == io::ErrorKind::TimedOut => "超时".into(),
+            (_, Err(_)) => "失败".into(),
         }
     }
 
@@ -127,10 +131,11 @@ mod desktop {
     }
 
     impl Site {
-        fn host(self) -> &'static str {
+        // Use the same host for proxy bypass rules and the actual HTTPS request.
+        fn endpoint(self) -> (&'static str, &'static str) {
             match self {
-                Self::Gstatic => "www.gstatic.com",
-                Self::Cloudflare => "cp.cloudflare.com",
+                Self::Gstatic => ("www.gstatic.com", "/generate_204"),
+                Self::Cloudflare => ("speed.cloudflare.com", "/__down?bytes=0"),
             }
         }
 
@@ -171,9 +176,10 @@ mod desktop {
                 let send = send.clone();
                 if thread::Builder::new()
                     .spawn(move || {
-                        let url = format!("https://{}/generate_204", site.host());
+                        let (host, path) = site.endpoint();
+                        let url = format!("https://{host}{path}");
                         let started = Instant::now();
-                        let label = latency_label(request(&url, &route), started.elapsed());
+                        let label = latency_label(site, request(&url, &route), started.elapsed());
                         let _ = send.send((site, scope, label));
                     })
                     .is_err()
@@ -183,14 +189,13 @@ mod desktop {
             };
             let [system, environment] = read();
             for site in [Site::Gstatic, Site::Cloudflare] {
+                let (host, _) = site.endpoint();
                 // Two matching profiles can still bypass different sites. Always
                 // let WinINet resolve the actual system request, including PAC.
                 let system_route = system
                     .as_ref()
-                    .map_or(Route::Windows, |s| s.system_route(site.host()));
-                let env_route = environment
-                    .as_ref()
-                    .and_then(|s| s.environment_route(site.host()));
+                    .map_or(Route::Windows, |s| s.system_route(host));
+                let env_route = environment.as_ref().and_then(|s| s.environment_route(host));
                 if env_route.as_ref() == Some(&system_route) {
                     probe(site, Scope::Both, Route::Windows);
                 } else {
@@ -664,18 +669,41 @@ mod desktop {
         }
 
         #[test]
-        fn only_marked_responses_require_verification() {
+        fn cloudflare_accepts_only_binary_success_and_prioritizes_challenges() {
             use std::io::{BufRead, BufReader, Write};
             use std::net::TcpListener;
 
             // Exercise WinINet's actual response headers without relying on a live challenge.
-            for (header, expected) in [
-                ("", "HTTP 403"),
-                ("cf-mitigated: other\r\n", "HTTP 403"),
-                ("Cf-Mitigated: challenge\r\n", "需验证"),
+            for (status, header, expected) in [
+                ("403 Forbidden", "", "HTTP 403"),
+                ("403 Forbidden", "cf-mitigated: other\r\n", "HTTP 403"),
+                ("403 Forbidden", "Cf-Mitigated: challenge\r\n", "需验证"),
+                ("200 OK", "", "HTTP 200"),
+                ("200 OK", "Content-Type: text/html\r\n", "HTTP 200"),
+                (
+                    "200 OK",
+                    "Content-Type: application/octet-stream-extra\r\n",
+                    "HTTP 200",
+                ),
+                (
+                    "200 OK",
+                    "Content-Type: application/octet-stream\r\ncf-mitigated: challenge\r\n",
+                    "需验证",
+                ),
+                (
+                    "200 OK",
+                    "Content-Type: application/octet-stream\r\n",
+                    "0 ms",
+                ),
+                (
+                    "200 OK",
+                    "Content-Type: Application/Octet-Stream; version=1\r\n",
+                    "0 ms",
+                ),
+                ("204 No Content", "", "HTTP 204"),
             ] {
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-                let url = format!("http://{}/generate_204", listener.local_addr().unwrap());
+                let url = format!("http://{}/__down?bytes=0", listener.local_addr().unwrap());
                 let server = thread::spawn(move || {
                     let (mut stream, _) = listener.accept().unwrap();
                     stream.set_read_timeout(Some(LATENCY_TIMEOUT)).unwrap();
@@ -686,37 +714,59 @@ mod desktop {
                     }
                     write!(
                         stream,
-                        "HTTP/1.1 403 Forbidden\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 {status}\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .unwrap();
                 });
                 let response = Windows::latency_status(&url, &Route::Direct, 5000).unwrap();
                 server.join().unwrap();
-                assert_eq!(latency_label(Ok(response), Duration::ZERO), expected);
+                assert_eq!(
+                    latency_label(Site::Cloudflare, Ok(response), Duration::ZERO),
+                    expected,
+                    "{status} {header}"
+                );
             }
         }
 
         #[test]
-        fn only_a_204_response_counts_as_network_latency() {
+        fn gstatic_only_accepts_204_and_timeouts_take_precedence() {
             let elapsed = Duration::from_millis(123);
-            assert_eq!(latency_label(Ok(Status(204)), elapsed), "123 ms");
+            assert_eq!(
+                latency_label(Site::Gstatic, Ok(Status(204)), elapsed),
+                "123 ms"
+            );
+            assert_eq!(
+                latency_label(Site::Gstatic, Ok(LatencyResponse::OctetStreamOk), elapsed),
+                "HTTP 200"
+            );
             for status in [200, 302, 503] {
                 assert_eq!(
-                    latency_label(Ok(Status(status)), elapsed),
+                    latency_label(Site::Gstatic, Ok(Status(status)), elapsed),
                     format!("HTTP {status}")
                 );
             }
-            assert_eq!(latency_label(Ok(Status(204)), LATENCY_TIMEOUT), "超时");
             assert_eq!(
-                latency_label(Ok(LatencyResponse::Challenge), LATENCY_TIMEOUT),
+                latency_label(Site::Gstatic, Ok(Status(204)), LATENCY_TIMEOUT),
                 "超时"
             );
             assert_eq!(
-                latency_label(Err(io::ErrorKind::TimedOut.into()), elapsed),
+                latency_label(
+                    Site::Cloudflare,
+                    Ok(LatencyResponse::Challenge),
+                    LATENCY_TIMEOUT
+                ),
                 "超时"
             );
             assert_eq!(
-                latency_label(Err(io::ErrorKind::Other.into()), elapsed),
+                latency_label(
+                    Site::Cloudflare,
+                    Err(io::ErrorKind::TimedOut.into()),
+                    elapsed
+                ),
+                "超时"
+            );
+            assert_eq!(
+                latency_label(Site::Cloudflare, Err(io::ErrorKind::Other.into()), elapsed),
                 "失败"
             );
         }
@@ -743,7 +793,7 @@ mod desktop {
                             Ok(Status(204))
                         }
                     }
-                    "https://cp.cloudflare.com/generate_204" => Ok(LatencyResponse::Challenge),
+                    "https://speed.cloudflare.com/__down?bytes=0" => Ok(LatencyResponse::Challenge),
                     _ => panic!("unexpected URL"),
                 },
             );
@@ -814,12 +864,12 @@ mod desktop {
             assert_eq!(finish().len(), 2);
             assert_eq!(ui.get_system_latency(), ui.get_environment_latency());
             settings.borrow_mut().env[2] =
-                Some(win_proxy_change::EnvValue::string("cloudflare.com"));
+                Some(win_proxy_change::EnvValue::string("speed.cloudflare.com"));
             ui.invoke_measure_latency();
             let split = finish();
             assert_eq!(split.len(), 3);
             assert!(split.contains(&(
-                "https://cp.cloudflare.com/generate_204".into(),
+                "https://speed.cloudflare.com/__down?bytes=0".into(),
                 Route::Direct
             )));
             assert_eq!(ui.get_environment_latency().gstatic, "HTTP 301");

@@ -30,6 +30,7 @@ pub struct Windows;
 
 pub enum LatencyResponse {
     Status(u32),
+    OctetStreamOk,
     Challenge,
 }
 

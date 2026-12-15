@@ -2,13 +2,13 @@ use std::{ffi::c_void, io, mem::size_of, ptr};
 
 use win_proxy_change::{Backend, Scope, Settings, latency::Route};
 use windows_sys::Win32::Networking::WinInet::{
-    ERROR_INTERNET_TIMEOUT, HTTP_QUERY_CUSTOM, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE,
-    HttpQueryInfoA, HttpQueryInfoW, INTERNET_FLAG_NO_AUTH, INTERNET_FLAG_NO_AUTO_REDIRECT,
-    INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_NO_COOKIES, INTERNET_FLAG_NO_UI,
-    INTERNET_FLAG_PRAGMA_NOCACHE, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_DIRECT,
-    INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPEN_TYPE_PROXY, INTERNET_OPTION_CONNECT_TIMEOUT,
-    INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT, InternetCloseHandle,
-    InternetOpenUrlW, InternetOpenW, InternetSetOptionW,
+    ERROR_INTERNET_TIMEOUT, HTTP_QUERY_CONTENT_TYPE, HTTP_QUERY_CUSTOM, HTTP_QUERY_FLAG_NUMBER,
+    HTTP_QUERY_STATUS_CODE, HttpQueryInfoA, HttpQueryInfoW, INTERNET_FLAG_NO_AUTH,
+    INTERNET_FLAG_NO_AUTO_REDIRECT, INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_NO_COOKIES,
+    INTERNET_FLAG_NO_UI, INTERNET_FLAG_PRAGMA_NOCACHE, INTERNET_FLAG_RELOAD,
+    INTERNET_OPEN_TYPE_DIRECT, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPEN_TYPE_PROXY,
+    INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
+    InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetSetOptionW,
 };
 
 use super::{LatencyResponse, Windows, open_environment_for_read, read_env_value, wide};
@@ -28,24 +28,36 @@ impl InternetHandle {
         Ok(Self(handle))
     }
 
-    fn is_challenge(&self) -> bool {
-        // WinINet replaces the ASCII header name with its value. Only a positive
-        // match identifies a challenge, so a failed lookup preserves the HTTP status.
-        let mut header = *b"cf-mitigated\0";
-        let mut size = header.len() as u32;
+    fn header<'a>(&self, query: u32, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+        let mut size = buffer.len() as u32;
         let found = unsafe {
             HttpQueryInfoA(
                 self.0,
-                HTTP_QUERY_CUSTOM,
-                header.as_mut_ptr().cast(),
+                query,
+                buffer.as_mut_ptr().cast(),
                 &mut size,
                 ptr::null_mut(),
             )
         };
-        found != 0
-            && header[..size as usize]
-                .trim_ascii()
-                .eq_ignore_ascii_case(b"challenge")
+        // Missing or oversized headers cannot establish a special response type.
+        (found != 0).then(|| buffer[..size as usize].trim_ascii())
+    }
+
+    fn is_challenge(&self) -> bool {
+        // For custom headers WinINet overwrites the NUL-terminated name with the value.
+        let mut name = *b"cf-mitigated\0";
+        self.header(HTTP_QUERY_CUSTOM, &mut name)
+            .is_some_and(|value| value.eq_ignore_ascii_case(b"challenge"))
+    }
+
+    fn is_octet_stream(&self) -> bool {
+        // A captive portal can also return 200. Match the complete media type, ignoring parameters.
+        self.header(HTTP_QUERY_CONTENT_TYPE, &mut [0; 256])
+            .and_then(|value| value.split(|&b| b == b';').next())
+            .is_some_and(|mime| {
+                mime.trim_ascii()
+                    .eq_ignore_ascii_case(b"application/octet-stream")
+            })
     }
 }
 
@@ -135,6 +147,8 @@ impl Windows {
         }
         if request.is_challenge() {
             Ok(LatencyResponse::Challenge)
+        } else if status == 200 && request.is_octet_stream() {
+            Ok(LatencyResponse::OctetStreamOk)
         } else {
             Ok(LatencyResponse::Status(status))
         }
