@@ -32,7 +32,10 @@ mod desktop {
     };
     use win_proxy_change::{App, Profile, Scope, Settings, latency::Route};
 
-    use crate::{window_position, windows::Windows};
+    use crate::{
+        window_position,
+        windows::{LatencyResponse, Windows},
+    };
 
     slint::include_modules!();
 
@@ -106,11 +109,12 @@ mod desktop {
 
     const LATENCY_TIMEOUT: Duration = Duration::from_secs(5);
 
-    fn latency_label(result: io::Result<u32>, elapsed: Duration) -> String {
+    fn latency_label(result: io::Result<LatencyResponse>, elapsed: Duration) -> String {
         match result {
             _ if elapsed >= LATENCY_TIMEOUT => "超时".into(),
-            Ok(204) => format!("{} ms", elapsed.as_millis()),
-            Ok(status) => format!("HTTP {status}"),
+            Ok(LatencyResponse::Challenge) => "需验证".into(),
+            Ok(LatencyResponse::Status(204)) => format!("{} ms", elapsed.as_millis()),
+            Ok(LatencyResponse::Status(status)) => format!("HTTP {status}"),
             Err(error) if error.kind() == io::ErrorKind::TimedOut => "超时".into(),
             Err(_) => "失败".into(),
         }
@@ -150,7 +154,7 @@ mod desktop {
     fn bind_latency(
         ui: &ProxyWindow,
         read: impl Fn() -> [Option<Settings>; 2] + 'static,
-        request: impl Fn(&str, &Route) -> io::Result<u32> + Clone + Send + 'static,
+        request: impl Fn(&str, &Route) -> io::Result<LatencyResponse> + Clone + Send + 'static,
     ) {
         let weak = ui.as_weak();
         let timer = Rc::new(Timer::default());
@@ -639,6 +643,7 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use LatencyResponse::Status;
         use std::sync::mpsc;
         use tempfile::tempdir;
 
@@ -659,13 +664,53 @@ mod desktop {
         }
 
         #[test]
+        fn only_marked_responses_require_verification() {
+            use std::io::{BufRead, BufReader, Write};
+            use std::net::TcpListener;
+
+            // Exercise WinINet's actual response headers without relying on a live challenge.
+            for (header, expected) in [
+                ("", "HTTP 403"),
+                ("cf-mitigated: other\r\n", "HTTP 403"),
+                ("Cf-Mitigated: challenge\r\n", "需验证"),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/generate_204", listener.local_addr().unwrap());
+                let server = thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(LATENCY_TIMEOUT)).unwrap();
+                    for line in BufReader::new(&stream).lines() {
+                        if line.unwrap().is_empty() {
+                            break;
+                        }
+                    }
+                    write!(
+                        stream,
+                        "HTTP/1.1 403 Forbidden\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                });
+                let response = Windows::latency_status(&url, &Route::Direct, 5000).unwrap();
+                server.join().unwrap();
+                assert_eq!(latency_label(Ok(response), Duration::ZERO), expected);
+            }
+        }
+
+        #[test]
         fn only_a_204_response_counts_as_network_latency() {
             let elapsed = Duration::from_millis(123);
-            assert_eq!(latency_label(Ok(204), elapsed), "123 ms");
+            assert_eq!(latency_label(Ok(Status(204)), elapsed), "123 ms");
             for status in [200, 302, 503] {
-                assert_eq!(latency_label(Ok(status), elapsed), format!("HTTP {status}"));
+                assert_eq!(
+                    latency_label(Ok(Status(status)), elapsed),
+                    format!("HTTP {status}")
+                );
             }
-            assert_eq!(latency_label(Ok(204), Duration::from_secs(5)), "超时");
+            assert_eq!(latency_label(Ok(Status(204)), LATENCY_TIMEOUT), "超时");
+            assert_eq!(
+                latency_label(Ok(LatencyResponse::Challenge), LATENCY_TIMEOUT),
+                "超时"
+            );
             assert_eq!(
                 latency_label(Err(io::ErrorKind::TimedOut.into()), elapsed),
                 "超时"
@@ -693,12 +738,12 @@ mod desktop {
                         if let Some(wait) = pending {
                             started.send(()).unwrap();
                             wait.recv().unwrap();
-                            Ok(503)
+                            Ok(Status(503))
                         } else {
-                            Ok(204)
+                            Ok(Status(204))
                         }
                     }
-                    "https://cp.cloudflare.com/generate_204" => Ok(302),
+                    "https://cp.cloudflare.com/generate_204" => Ok(LatencyResponse::Challenge),
                     _ => panic!("unexpected URL"),
                 },
             );
@@ -711,7 +756,7 @@ mod desktop {
                 }
             };
             running.recv_timeout(Duration::from_secs(2)).unwrap();
-            wait_until(&|| ui.get_system_latency().cloudflare == "HTTP 302");
+            wait_until(&|| ui.get_system_latency().cloudflare == "需验证");
             assert!(ui.get_system_latency().gstatic.is_empty());
             ui.invoke_measure_latency();
             assert!(ui.get_environment_latency().cloudflare.is_empty());
@@ -721,7 +766,7 @@ mod desktop {
             let released = Instant::now();
             wait_until(&|| released.elapsed() >= Duration::from_millis(100));
             assert!(ui.get_system_latency().gstatic.ends_with(" ms"));
-            assert_eq!(ui.get_system_latency().cloudflare, "HTTP 302");
+            assert_eq!(ui.get_system_latency().cloudflare, "需验证");
             assert_eq!(ui.get_system_latency(), ui.get_environment_latency());
         }
 
@@ -744,11 +789,11 @@ mod desktop {
                 },
                 move |url, route| {
                     sent.send((url.to_owned(), route.clone())).unwrap();
-                    Ok(match route {
+                    Ok(Status(match route {
                         Route::Windows => 301,
                         Route::Direct => 302,
                         Route::Http(_) => 303,
-                    })
+                    }))
                 },
             );
             let finish = || {

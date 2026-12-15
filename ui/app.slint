@@ -136,7 +136,9 @@ component LatencyValue inherits HorizontalLayout {
         // Reserve space so the second site stays put as the first finishes.
         width: 66px;
         text: root.result == "" ? "测速中…" : root.result;
-        color: root.result == "" ? Theme.muted : root.result.ends-with(" ms") ? Theme.success-ink : Theme.error-ink;
+        color: root.result == "" ? Theme.muted
+            : root.result == "需验证" ? Theme.warning-ink
+            : root.result.ends-with(" ms") ? Theme.success-ink : Theme.error-ink;
         font-size: 12px;
         font-weight: 600;
         vertical-alignment: center;

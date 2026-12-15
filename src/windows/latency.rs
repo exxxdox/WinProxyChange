@@ -2,16 +2,16 @@ use std::{ffi::c_void, io, mem::size_of, ptr};
 
 use win_proxy_change::{Backend, Scope, Settings, latency::Route};
 use windows_sys::Win32::Networking::WinInet::{
-    ERROR_INTERNET_TIMEOUT, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE, HttpQueryInfoW,
-    INTERNET_FLAG_NO_AUTH, INTERNET_FLAG_NO_AUTO_REDIRECT, INTERNET_FLAG_NO_CACHE_WRITE,
-    INTERNET_FLAG_NO_COOKIES, INTERNET_FLAG_NO_UI, INTERNET_FLAG_PRAGMA_NOCACHE,
-    INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_DIRECT, INTERNET_OPEN_TYPE_PRECONFIG,
-    INTERNET_OPEN_TYPE_PROXY, INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT,
-    INTERNET_OPTION_SEND_TIMEOUT, InternetCloseHandle, InternetOpenUrlW, InternetOpenW,
-    InternetSetOptionW,
+    ERROR_INTERNET_TIMEOUT, HTTP_QUERY_CUSTOM, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE,
+    HttpQueryInfoA, HttpQueryInfoW, INTERNET_FLAG_NO_AUTH, INTERNET_FLAG_NO_AUTO_REDIRECT,
+    INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_NO_COOKIES, INTERNET_FLAG_NO_UI,
+    INTERNET_FLAG_PRAGMA_NOCACHE, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_DIRECT,
+    INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPEN_TYPE_PROXY, INTERNET_OPTION_CONNECT_TIMEOUT,
+    INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT, InternetCloseHandle,
+    InternetOpenUrlW, InternetOpenW, InternetSetOptionW,
 };
 
-use super::{Windows, open_environment_for_read, read_env_value, wide};
+use super::{LatencyResponse, Windows, open_environment_for_read, read_env_value, wide};
 
 // Both handles belong to the worker and must be closed even on a query or setup error.
 struct InternetHandle(*mut c_void);
@@ -26,6 +26,26 @@ impl InternetHandle {
             return Err(error);
         }
         Ok(Self(handle))
+    }
+
+    fn is_challenge(&self) -> bool {
+        // WinINet replaces the ASCII header name with its value. Only a positive
+        // match identifies a challenge, so a failed lookup preserves the HTTP status.
+        let mut header = *b"cf-mitigated\0";
+        let mut size = header.len() as u32;
+        let found = unsafe {
+            HttpQueryInfoA(
+                self.0,
+                HTTP_QUERY_CUSTOM,
+                header.as_mut_ptr().cast(),
+                &mut size,
+                ptr::null_mut(),
+            )
+        };
+        found != 0
+            && header[..size as usize]
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"challenge")
     }
 }
 
@@ -52,7 +72,11 @@ impl Windows {
         [Windows.read(Scope::System).ok(), environment().ok()]
     }
 
-    pub fn latency_status(url: &str, route: &Route, timeout_ms: u32) -> io::Result<u32> {
+    pub fn latency_status(
+        url: &str,
+        route: &Route,
+        timeout_ms: u32,
+    ) -> io::Result<LatencyResponse> {
         // Use a separate session per request, without changing the process-wide
         // proxy. The environment route has already applied NO_PROXY for this site.
         let (access, proxy) = match route {
@@ -109,6 +133,10 @@ impl Windows {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(status)
+        if request.is_challenge() {
+            Ok(LatencyResponse::Challenge)
+        } else {
+            Ok(LatencyResponse::Status(status))
+        }
     }
 }

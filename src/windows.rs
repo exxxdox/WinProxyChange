@@ -28,6 +28,11 @@ const ENV_NAMES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
 
 pub struct Windows;
 
+pub enum LatencyResponse {
+    Status(u32),
+    Challenge,
+}
+
 impl Windows {
     pub fn notify_environment() -> io::Result<()> {
         let environment = wide("Environment");

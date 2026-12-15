@@ -612,7 +612,7 @@ fn latency_results_and_retest_remain_available_while_editing() {
         assert_eq!(calls.get(), 0, "environment still pending");
         ui.set_environment_latency(Latency {
             gstatic: "失败".into(),
-            cloudflare: "123 ms".into(),
+            cloudflare: "需验证".into(),
         });
         let both = snapshot();
         let card = |bytes: &[u8], left: f32| {
@@ -630,6 +630,12 @@ fn latency_results_and_retest_remain_available_while_editing() {
             let final_pixels = card(both.as_bytes(), left);
             assert_eq!(initial != middle, system);
             assert_eq!(middle != final_pixels, !system);
+            if !system {
+                // A challenge should use the amber warning color even alongside a red failure.
+                assert!(final_pixels.chunks_exact(4).any(|pixel| {
+                    pixel[0] > pixel[1] && pixel[1] > pixel[2].saturating_add(30)
+                }));
+            }
         }
         click(&ui, 320.0, 516.0);
         assert_eq!(calls.get(), 1, "at scale {scale_factor}");
