@@ -1,6 +1,5 @@
 use std::{ffi::c_void, io, mem::size_of, ptr};
 
-use win_proxy_change::{Backend, Scope, Settings, latency::Route};
 use windows_sys::Win32::Networking::WinInet::{
     ERROR_INTERNET_TIMEOUT, HTTP_QUERY_CONTENT_TYPE, HTTP_QUERY_CUSTOM, HTTP_QUERY_FLAG_NUMBER,
     HTTP_QUERY_STATUS_CODE, HttpQueryInfoA, HttpQueryInfoW, INTERNET_FLAG_NO_AUTH,
@@ -10,6 +9,7 @@ use windows_sys::Win32::Networking::WinInet::{
     INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
     InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetSetOptionW,
 };
+use winp_change::{Backend, Scope, Settings, latency::Route};
 
 use super::{LatencyResponse, Windows, open_environment_for_read, read_env_value, wide};
 
@@ -97,7 +97,7 @@ impl Windows {
             Route::Http(endpoint) => (INTERNET_OPEN_TYPE_PROXY, Some(wide(endpoint))),
         };
         let url = wide(url);
-        let agent = wide("WinProxyChange");
+        let agent = wide("winp-change");
         let session = InternetHandle::new(unsafe {
             InternetOpenW(
                 agent.as_ptr(),

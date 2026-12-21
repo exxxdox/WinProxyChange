@@ -44,4 +44,4 @@ jobs:
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           '[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)' |
             Set-Content -LiteralPath $notes
-          gh release create $env:GITHUB_REF_NAME 'target/release/win-proxy-change.exe' --verify-tag --generate-notes --notes-file $notes
+          gh release create $env:GITHUB_REF_NAME 'target/release/winp-change.exe' --verify-tag --generate-notes --notes-file $notes

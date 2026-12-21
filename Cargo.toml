@@ -1,5 +1,5 @@
 [package]
-name = "win-proxy-change"
+name = "winp-change"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"

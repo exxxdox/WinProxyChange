@@ -2,7 +2,7 @@
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("WinProxyChange requires Windows.");
+    eprintln!("winp-change requires Windows.");
 }
 
 #[cfg(windows)]
@@ -30,7 +30,7 @@ mod desktop {
             winit::{event::WindowEvent, window::Theme},
         },
     };
-    use win_proxy_change::{App, Profile, Scope, Settings, latency::Route};
+    use winp_change::{App, Profile, Scope, Settings, latency::Route};
 
     use crate::{
         window_position,
@@ -239,7 +239,7 @@ mod desktop {
     }
 
     fn config_dir(home: &Path) -> PathBuf {
-        home.join(".config").join("win-proxy-change")
+        home.join(".config").join("winp-change")
     }
 
     // Keep appearance independent of proxy state, including pending recovery records.
@@ -859,12 +859,12 @@ mod desktop {
             assert_eq!(ui.get_system_latency().gstatic, "HTTP 301");
             assert_eq!(ui.get_environment_latency().gstatic, "HTTP 302");
             settings.borrow_mut().env[1] =
-                Some(win_proxy_change::EnvValue::string("http://localhost:8080"));
+                Some(winp_change::EnvValue::string("http://localhost:8080"));
             ui.invoke_measure_latency();
             assert_eq!(finish().len(), 2);
             assert_eq!(ui.get_system_latency(), ui.get_environment_latency());
             settings.borrow_mut().env[2] =
-                Some(win_proxy_change::EnvValue::string("speed.cloudflare.com"));
+                Some(winp_change::EnvValue::string("speed.cloudflare.com"));
             ui.invoke_measure_latency();
             let split = finish();
             assert_eq!(split.len(), 3);
@@ -875,12 +875,12 @@ mod desktop {
             assert_eq!(ui.get_environment_latency().gstatic, "HTTP 301");
             assert_eq!(ui.get_environment_latency().cloudflare, "HTTP 302");
             settings.borrow_mut().env[1] =
-                Some(win_proxy_change::EnvValue::string("http://localhost:9999"));
+                Some(winp_change::EnvValue::string("http://localhost:9999"));
             settings.borrow_mut().env[2] = None;
             ui.invoke_measure_latency();
             assert_eq!(finish().len(), 4);
             assert_eq!(ui.get_environment_latency().cloudflare, "HTTP 303");
-            settings.borrow_mut().env[1] = Some(win_proxy_change::EnvValue::string("invalid:port"));
+            settings.borrow_mut().env[1] = Some(winp_change::EnvValue::string("invalid:port"));
             ui.invoke_measure_latency();
             assert_eq!(finish().len(), 2);
             assert_eq!(ui.get_system_latency().gstatic, "HTTP 301");
@@ -1029,7 +1029,7 @@ mod desktop {
         #[test]
         fn stores_profiles_and_lock_under_dot_config_in_the_user_home() {
             let home = tempdir().unwrap();
-            let old_dir = home.path().join(".config").join("WinProxyChange");
+            let old_dir = home.path().join(".config").join("win-proxy-change");
             std::fs::create_dir_all(&old_dir).unwrap();
             let old_state = old_dir.join("state.json");
             std::fs::write(&old_state, "old state").unwrap();
@@ -1040,7 +1040,7 @@ mod desktop {
             app.save_profile(None, profile).unwrap();
             drop(app);
 
-            let config = home.path().join(".config").join("win-proxy-change");
+            let config = home.path().join(".config").join("winp-change");
             assert!(config.join("state.json").is_file());
             assert!(config.join("app.lock").is_file());
             assert_eq!(std::fs::read_to_string(old_state).unwrap(), "old state");

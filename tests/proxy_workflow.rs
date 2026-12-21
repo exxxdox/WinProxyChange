@@ -1,8 +1,8 @@
 use std::io;
 
 use tempfile::tempdir;
-use win_proxy_change::latency::Route;
-use win_proxy_change::{App, Backend, EnvValue, Profile, Scope, Settings};
+use winp_change::latency::Route;
+use winp_change::{App, Backend, EnvValue, Profile, Scope, Settings};
 
 #[test]
 fn https_latency_routes_compare_the_effective_proxy_for_each_site() {

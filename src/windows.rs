@@ -2,7 +2,6 @@ use std::{io, mem::size_of, ptr, slice};
 
 mod latency;
 
-use win_proxy_change::{Backend, EnvValue, Scope, Settings};
 use windows_sys::Win32::{
     Foundation::{ERROR_SUCCESS, GlobalFree, SetLastError},
     Networking::WinInet::{
@@ -16,6 +15,7 @@ use windows_sys::Win32::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
     },
 };
+use winp_change::{Backend, EnvValue, Scope, Settings};
 use winreg::{
     RegKey, RegValue,
     enums::{
@@ -615,10 +615,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = format!(
-            r"Software\WinProxyChange-test-{}-{suffix}",
-            std::process::id()
-        );
+        let path = format!(r"Software\winp-change-test-{}-{suffix}", std::process::id());
         let (key, _) = user.create_subkey(&path).unwrap();
         let result = (|| -> io::Result<_> {
             let mut expanded = EnvValue::string("%USERPROFILE%");
@@ -653,7 +650,7 @@ mod tests {
     #[test]
     fn environment_reset_ignores_a_non_string_no_proxy_value() {
         let user = RegKey::predef(HKEY_CURRENT_USER);
-        let path = format!(r"Software\WinProxyChange-reset-test-{}", std::process::id());
+        let path = format!(r"Software\winp-change-reset-test-{}", std::process::id());
         let (key, _) = user.create_subkey(&path).unwrap();
         let result = (|| -> io::Result<_> {
             key.set_value("HTTP_PROXY", &"http://example.test:8080")?;

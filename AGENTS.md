@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-WinProxyChange is a Windows desktop app for managing saved HTTP proxy profiles. `src/lib.rs` owns profile validation, persistence, and apply and rollback logic. `src/main.rs` connects the Slint UI to the app. `src/windows.rs` handles WinINet and user environment variables, and `src/window_position.rs` manages window placement. `ui/app.slint` defines the interface, `ui/` holds icon assets, and `build.rs` compiles the UI and embeds the Windows icon. Integration tests live in `tests/`. Update `docs/usage.md` when user-facing behavior changes. Put scratch files in the ignored `tmp/` directory.
+winp-change is a Windows desktop app for managing saved HTTP proxy profiles. `src/lib.rs` owns profile validation, persistence, and apply and rollback logic. `src/main.rs` connects the Slint UI to the app. `src/windows.rs` handles WinINet and user environment variables, and `src/window_position.rs` manages window placement. `ui/app.slint` defines the interface, `ui/` holds icon assets, and `build.rs` compiles the UI and embeds the Windows icon. Integration tests live in `tests/`. Update `docs/usage.md` when user-facing behavior changes. Put scratch files in the ignored `tmp/` directory.
 
 ## Build, Test, and Run
 
@@ -11,7 +11,7 @@ Use Windows with the Visual Studio Build Tools Desktop development with C++ work
 - `mise install` installs the configured toolchain.
 - `mise run run` launches the desktop app with `cargo run --locked`.
 - `mise run test` runs `cargo test --locked`.
-- `mise run build` builds `target/release/win-proxy-change.exe` with `cargo build --locked --release`.
+- `mise run build` builds `target/release/winp-change.exe` with `cargo build --locked --release`.
 
 ## Coding Style
 

@@ -1,10 +1,10 @@
-# WinProxyChange
+# winp-change
 
-WinProxyChange 是一款 Windows 代理切换工具。你可以保存多套 HTTP 代理配置，并为当前用户单独切换 Windows 系统代理、命令行代理环境变量，或同时切换两者。
+winp-change 是一款 Windows 代理切换工具。你可以保存多套 HTTP 代理配置，并为当前用户单独切换 Windows 系统代理、命令行代理环境变量，或同时切换两者。
 
 ## 下载并运行
 
-打开 [GitHub 发布页](https://github.com/exxxdox/WinProxyChange/releases)，在 **Assets** 中下载 `win-proxy-change.exe`，双击运行。发布版适用于 64 位 Windows（x64）。
+打开 [GitHub 发布页](https://github.com/exxxdox/winp-change/releases)，在 **Assets** 中下载 `winp-change.exe`，双击运行。发布版适用于 64 位 Windows（x64）。
 
 ## 快速开始
 
@@ -20,7 +20,7 @@ WinProxyChange 是一款 Windows 代理切换工具。你可以保存多套 HTTP
 - 如果应用提示上次切换中断，先检查顶部显示的设置。确认接受现状后，点击「保留当前设置」解除操作限制。
 - 如果应用提示环境变量通知失败，点击「重试通知」。
 
-配置保存在当前用户目录下的 `.config/win-proxy-change/state.json`。更多操作细节见[使用说明](docs/usage.md#使用)。
+配置保存在当前用户目录下的 `.config/winp-change/state.json`。更多操作细节见[使用说明](docs/usage.md#使用)。
 
 ## 许可证
 
